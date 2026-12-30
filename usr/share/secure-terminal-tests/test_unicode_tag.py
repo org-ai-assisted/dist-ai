@@ -652,9 +652,12 @@ def run():
     # The REAL programs, with a file size limit below the output size: the kernel then stores
     # a PART of the write and reports the short count, exactly as a disk filling up does.
     # (Python ignores SIGXFSZ, so the next write fails with EFBIG.)
+    # The payload must fit in ONE write: a later write would raise on its own and hide a
+    # short count that was ignored. secure-terminal-cli reads its child through a pty,
+    # which hands over larger output in several pieces.
     _bin = os.path.join(os.path.dirname(unicode_tag.__file__), *['..'] * 4, 'bin')
-    _plain = b'A' * 10000
-    _limit = 4096
+    _plain = b'A' * 512
+    _limit = 256
     for _cmd, _input in (
             (['unicode-tag'], _plain),
             (['unicode-tag-stdin'], _plain),
@@ -665,11 +668,10 @@ def run():
             (['secure-terminal-cli', 'printf', '%s', _plain.decode('ascii')], b'')):
         _label = ' '.join(_cmd[:2])
         _codes = []
-        for _size in ('unlimited', _limit):
+        for _prefix in ([], ['prlimit', '--fsize=%d' % _limit, '--']):
             with tempfile.TemporaryFile() as _file:
                 _proc = subprocess.run(
-                    ['prlimit', '--fsize=%s' % _size,
-                     '--', os.path.join(_bin, _cmd[0])] + _cmd[1:],
+                    _prefix + [os.path.join(_bin, _cmd[0])] + _cmd[1:],
                     input=_input, stdout=_file, stderr=subprocess.PIPE, timeout=60, check=False)
                 _codes.append((_proc.returncode, os.fstat(_file.fileno()).st_size))
         ok(_codes[0][0] == 0 and _codes[0][1] >= len(_plain),

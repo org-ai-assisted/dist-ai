@@ -844,6 +844,16 @@ try:
     # --file writes the reply atomically instead of stdout.
     _sd_dir = tempfile.mkdtemp(prefix='st-dumpstate-')
     _sd_path = os.path.join(_sd_dir, 'state.dump')
+    # stdout closed at startup is None: only a command that has output may fail on it.
+    setattr(sys, 'stdout', None)
+    try:
+        _ctl_closed_rcs = [_ctl_main(['dump-state', '--tab', 'id:1']),
+                           _ctl_main(['dump-state', '--tab', 'id:1', '--file', _sd_path]),
+                           _ctl_main(['set-tab-title', '--tab', 'id:1', 'x'])]
+    finally:
+        sys.stdout = _ctl_saved_out
+    eq(_ctl_closed_rcs, [1, 0, 0],
+       'ctl with a closed stdout: dump-state fails, silent commands succeed')
     eq(_ctl_main(['dump-state', '--tab', 'id:1', '--file', _sd_path]), 0,
        'ctl dump-state --file -> 0')
     with open(_sd_path, encoding='utf-8') as _sdh:

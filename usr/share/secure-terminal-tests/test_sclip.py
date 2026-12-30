@@ -164,6 +164,21 @@ def run():
     eq(rc, 1, 'filter: a full disk on stdout -> exit 1')
     ok('sclip:' in err.getvalue(), 'filter: the write error is reported cleanly')
 
+    # 11. a stream closed at startup (`sclip >&-`, `sclip <&-`) is None -> exit 1, no traceback.
+    for name in ('stdout', 'stdin'):
+        old = (sys.stdin, sys.stdout, sys.stderr)
+        sys.stdin = io.TextIOWrapper(io.BytesIO(b'abc'))
+        sys.stdout = io.TextIOWrapper(io.BytesIO())
+        err = io.StringIO()
+        sys.stderr = err
+        setattr(sys, name, None)
+        try:
+            rc = clipboard.main([])
+        finally:
+            sys.stdin, sys.stdout, sys.stderr = old
+        eq(rc, 1, 'filter: a closed %s -> exit 1' % name)
+        ok('sclip:' in err.getvalue(), 'filter: a closed %s is reported cleanly' % name)
+
     _wrapper_tests()
     _apparmor_registration_check()
     _canary()

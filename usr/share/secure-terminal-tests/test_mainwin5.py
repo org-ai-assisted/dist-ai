@@ -278,7 +278,7 @@ finally:
 # Ground truth is the LIVE QAction set, not win._shortcuts: taking the registry as
 # truth is exactly what hid Alt+1..9, which were bound with a bare setShortcut and
 # so were absent from the Shortcuts dialog AND from the duplicate check.
-from PyQt6.QtCore import Qt as _Qt_sc                        # noqa: E402
+from PyQt6.QtCore import Qt as _Qt_sc, QKeyCombination as _QKC  # noqa: E402
 from PyQt6.QtGui import QAction as _QAction_sc               # noqa: E402
 from PyQt6.QtGui import QKeySequence as _QKS                 # noqa: E402
 
@@ -476,11 +476,11 @@ finally:
 # Built from the Qt.Key ENUM, not a hand-typed name: Qt spells these "PgUp" /
 # "PgDown", and QKeySequence('Ctrl+PageUp') silently parses to Key_unknown -- a
 # test written that way passes or fails for the wrong reason.
-_pgup = _QKS(_Qt_sc.KeyboardModifier.ControlModifier | _Qt_sc.Key.Key_PageUp)
-_pgdn = _QKS(_Qt_sc.KeyboardModifier.ControlModifier | _Qt_sc.Key.Key_PageDown)
-_pgup_shift = _QKS(_Qt_sc.KeyboardModifier.ControlModifier
-                   | _Qt_sc.KeyboardModifier.ShiftModifier
-                   | _Qt_sc.Key.Key_PageUp)
+_pgup = _QKS(_QKC(_Qt_sc.KeyboardModifier.ControlModifier, _Qt_sc.Key.Key_PageUp))
+_pgdn = _QKS(_QKC(_Qt_sc.KeyboardModifier.ControlModifier, _Qt_sc.Key.Key_PageDown))
+_pgup_shift = _QKS(_QKC(_Qt_sc.KeyboardModifier.ControlModifier
+                        | _Qt_sc.KeyboardModifier.ShiftModifier,
+                        _Qt_sc.Key.Key_PageUp))
 ok(win._is_reserved_shortcut(_pgup) and win._is_reserved_shortcut(_pgdn)
    and win._is_reserved_shortcut(_pgup_shift),
    'the tab-switch keys are reserved for the widget')
@@ -788,11 +788,11 @@ def _c2_exec(_menu, *_a, **_k):
             _act.trigger()
             break
     return None
-QMenu.exec = _c2_exec
+setattr(QMenu, 'exec', _c2_exec)
 try:
     _c2w._tab_context_menu(_c2w.tabs.tabBar().tabRect(_c2_idx0).center())
 finally:
-    QMenu.exec = _c2_ome
+    setattr(QMenu, 'exec', _c2_ome)
 ok(_c2w.tabs.indexOf(_c2_term) == _c2_idx0 + 1 and _c2_seen == [_c2_idx0 + 1],
    'claude(#2): a context-menu action targets its tab by current index after a reorder')
 _c2w.close(); _c2w.deleteLater(); APP.processEvents()
@@ -832,7 +832,8 @@ _lkw = MainWindow()
 _lkw._locked = set(_lkw._locked) | {'clip_run', 'clip_autostart'}
 _lkw._systray = True
 _o_avail_lk = _QSTI_lk.isSystemTrayAvailable
-_QSTI_lk.isSystemTrayAvailable = staticmethod(lambda: True)   # tray present: lock is the only gate
+# tray present: lock is the only gate
+setattr(_QSTI_lk, 'isSystemTrayAvailable', staticmethod(lambda: True))
 _lk_probe = []
 _o_sa = _cw_lk.set_autostart
 _cw_lk.set_autostart = lambda _v: _lk_probe.append('auto')
@@ -851,7 +852,7 @@ try:
        'ai-review #1: Start-on-login greyed when clip_autostart admin-locked')
 finally:
     _cw_lk.set_autostart = _o_sa
-    _QSTI_lk.isSystemTrayAvailable = _o_avail_lk
+    setattr(_QSTI_lk, 'isSystemTrayAvailable', _o_avail_lk)
 _lkw.close()
 _wcg.close()
 APP.processEvents()
@@ -910,7 +911,7 @@ _wc.close()
 # the View > Notify on OSC use submenu. The notice rows carry "(OSC <codes>)" in
 # their label, which the OSC-feature rows do not -- match on that to target them.
 win._osc_notice_off = {'osc_title'}
-QDialog.exec = _accept_exec
+setattr(QDialog, 'exec', _accept_exec)
 _dialogs.clear()
 win.show_global_settings()
 _gsn = _dialogs[-1]
@@ -1031,9 +1032,11 @@ ok(bool(_tpfields) and _tpfields[0].text().endswith('transcript-%d.txt' % _expec
 _tppath = _tpfields[0].text()
 _tpcopy = [b for b in _tpdlg.findChildren(_QPB11) if 'Copy' in b.text()]
 ok(bool(_tpcopy), 'the transcript-path dialog has a Copy button')
-APP.clipboard().setText('')
+_tpclip = QApplication.clipboard()
+assert _tpclip is not None
+_tpclip.setText('')
 _tpcopy[0].click()
-eq(APP.clipboard().text(), _tppath,
+eq(_tpclip.text(), _tppath,
    'the Copy button puts the transcript path on the clipboard')
 
 # --- Copy Current Screen File Path + Copy/Show State Dump File Path -------------
@@ -1355,19 +1358,27 @@ class _FullRsOut:
             raise OSError(28, 'No space left on device')
 
 
-_rs_exits = []
+_rs_exits: list[int] = []
 _rs_real_exit = _QA_rs.exit
 _rs_saved_streams = _sys_rs.stdout, _sys_rs.stderr
-_QA_rs.exit = staticmethod(_rs_exits.append)
+setattr(_QA_rs, 'exit', staticmethod(_rs_exits.append))
 _sys_rs.stdout = _FullRsOut(); _sys_rs.stderr = _io_rs.StringIO()
 try:
     _RS._StandaloneReview('dark').dispatch_pending_paste('unicode', 'x')
     _rs_full_err = _sys_rs.stderr.getvalue()
+    # nor may an unwritable or closed stderr raise: in a Qt slot that is an abort()
+    for _rs_bad_err in (_io_rs.TextIOWrapper(open('/dev/full', 'wb', buffering=0),
+                                             write_through=True), None):
+        setattr(_sys_rs, 'stderr', _rs_bad_err)
+        _RS._StandaloneReview('dark').dispatch_pending_paste('unicode', 'x')
+        _RS._StandaloneReview('dark').dispatch_pending_paste('reject')
 finally:
     _sys_rs.stdout, _sys_rs.stderr = _rs_saved_streams
-    _QA_rs.exit = _rs_real_exit
-ok(_rs_exits == [1] and 'secure-terminal-review:' in _rs_full_err,
+    setattr(_QA_rs, 'exit', _rs_real_exit)
+ok(_rs_exits[0] == 1 and 'secure-terminal-review:' in _rs_full_err,
    'review_standalone: a full disk on stdout exits 1 with a message')
+eq(_rs_exits[1:], [1, 0, 1, 0],
+   'review_standalone: an unwritable or closed stderr keeps the exit status')
 
 # _resolve_payload: --text and piped stdin are used VERBATIM (nothing stripped); the
 # sample fills in only for truly empty stdin.
@@ -1409,14 +1420,14 @@ ok(_RS._default_theme() in _RS.THEMES,
 # main(): patch exec so it does not block; both the explicit-theme and default-theme
 # paths build the popup and return the app exit code
 _o_exec_rs = _QA_rs.exec
-_QA_rs.exec = lambda self: 0
+setattr(_QA_rs, 'exec', lambda self: 0)
 try:
     eq(_RS.main(['--kind', 'copy', '--text', 'x', '--theme', 'dark', '--delay', '1']), 0,
        'review_standalone: main() with an explicit theme builds the popup')
     eq(_RS.main(['--text', 'y']), 0,
        'review_standalone: main() falls back to the configured theme')
 finally:
-    _QA_rs.exec = _o_exec_rs
+    setattr(_QA_rs, 'exec', _o_exec_rs)
 
 
 finish('mainwin5')
