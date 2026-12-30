@@ -291,5 +291,40 @@ for hook in input forward output; do
   fi
 done
 
+## ---------------------------------------------------------------------------
+## 4. The lockdown loads over a chain with another priority
+## ---------------------------------------------------------------------------
+
+## Only the status files are stubbed, nft is real.
+mkdir -- "${stub_dir}/status-stubs"
+cp -- "${stub_dir}"/{mkdir,touch,safe-rm} "${stub_dir}/status-stubs/"
+## Copies for the reason given in section 3.
+cp -- "${enable_firewall}" "${lockdown_nft}" "${stub_dir}/"
+cat > "${stub_dir}/other-priority.sh" <<'EOF'
+set -e
+stub_dir="$1"
+export PATH="${stub_dir}/status-stubs:/usr/sbin:/sbin:${PATH}"
+export firewall_lockdown_nft="${stub_dir}/lockdown.nft"
+nft add table inet filter
+nft "add chain inet filter output { type filter hook output priority -100; policy accept; }"
+bash "${stub_dir}/enable-firewall" >&2 || true
+nft --stateless list table inet filter
+EOF
+printf '%s' "" > "${status_log}"
+loaded_ruleset="$(unshare --user --map-root-user --net -- bash "${stub_dir}/other-priority.sh" "${stub_dir}" 2>"${stub_dir}/other-priority.log")"
+for hook in input forward output; do
+  if grep --quiet --extended-regexp -- "hook ${hook} .*policy drop;" <<< "${loaded_ruleset}"; then
+    pass "${hook} policy is drop although a chain had another priority"
+  else
+    fail "${hook} policy is not drop when a chain had another priority"
+    cat -- "${stub_dir}/other-priority.log" >&2
+  fi
+done
+if grep --quiet --fixed-strings --line-regexp -- "touch ${network_permitted_status}" "${status_log}"; then
+  pass "lockdown over another priority permits network bring-up"
+else
+  fail "lockdown over another priority does not permit network bring-up"
+fi
+
 harness_summary
 exit "$(harness_rc)"
