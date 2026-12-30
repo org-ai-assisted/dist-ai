@@ -1375,7 +1375,7 @@ try:
 finally:
     _sys_rs.stdout, _sys_rs.stderr = _rs_saved_streams
     setattr(_QA_rs, 'exit', _rs_real_exit)
-ok(_rs_exits[0] == 1 and 'secure-terminal-review:' in _rs_full_err,
+ok(_rs_exits[:1] == [1] and 'secure-terminal-review:' in _rs_full_err,
    'review_standalone: a full disk on stdout exits 1 with a message')
 eq(_rs_exits[1:], [1, 0, 1, 0],
    'review_standalone: an unwritable or closed stderr keeps the exit status')
@@ -1402,6 +1402,9 @@ try:
     _sys_rs.stdin = _FakeStdin_rs(True)                 # a real terminal, no pipe
     ok(_RS._resolve_payload(_NoText_rs()) == _RS._SAMPLE,
        'review_standalone: no --text and no pipe -> the built-in sample')
+    setattr(_sys_rs, 'stdin', None)                     # closed at startup
+    ok(_RS._resolve_payload(_NoText_rs()) == _RS._SAMPLE,
+       'review_standalone: a closed stdin -> the built-in sample')
     _sys_rs.stdin = _FakeStdin_rs(False, '')            # truly empty pipe
     ok(_RS._resolve_payload(_NoText_rs()) == _RS._SAMPLE,
        'review_standalone: a truly empty pipe falls back to the sample')
