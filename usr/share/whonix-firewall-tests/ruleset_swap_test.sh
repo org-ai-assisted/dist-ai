@@ -7,9 +7,11 @@
 
 ## No packet gets through while one ruleset replaces another.
 ##
-## One nft transaction is not enough for that. The kernel applies the 'policy drop'
-## of a new chain only after the new rules are in use. Until then the policy is
-## 'accept', so a chain needs a final rule that drops or rejects.
+## One nft transaction is not enough for that when it deletes and re-creates chains:
+## - The kernel applies the 'policy drop' of a new chain only after the new rules
+##   are in use. Until then the policy is 'accept'.
+## - A deleted chain lets packets through that are already on their way through the
+##   hooks. That is too rare to measure here, so check that the chains are kept.
 
 set -o errexit
 set -o nounset
@@ -40,15 +42,16 @@ cleanup() {
 trap cleanup EXIT
 
 "${script_dir}/generate_rulesets.sh" "${work_dir}"
+generated=( "${work_dir}"/*.nft )
 ## Root of the user namespace may not read a private checkout, hence the copies.
 cp -- "${script_dir}"/{ruleset_netns.sh,swap_rulesets.py} \
   "${firewall_repo}/usr/libexec/whonix-firewall/lockdown.nft" "${work_dir}/"
 printf '%s\n' 'add table inet filter' 'delete table inet filter' > "${work_dir}/empty.nft"
 
-## Usage: check_swap EXPECTED RULESET...
+## Usage: check_swap PACKETS_EXPECTED CHAINS_KEPT_EXPECTED RULESET...
 check_swap() {
-  local expected="$1" name result rc=0
-  shift
+  local expected="$1" kept="$2" name result rc=0
+  shift 2
   local rulesets=()
   for name in "$@"; do
     rulesets+=( "${work_dir}/${name}.nft" )
@@ -57,17 +60,18 @@ check_swap() {
     bash "${work_dir}/ruleset_netns.sh" none 10 11 \
     python3 -Bsu "${work_dir}/swap_rulesets.py" 2 "${rulesets[@]}")" || rc="$?"
   check_eq "${rc}" 0 "$*: the rulesets load"
-  for name in 'in IPv4' 'in IPv6' 'out IPv4' 'out IPv6'; do
+  check_eq "$(grep -- '^chains kept ' <<< "${result}" || true)" "chains kept ${kept}" "$*: chains"
+  for name in {in,out,forward}' '{IPv4,IPv6}; do
     check_eq "$(grep -- "^${name} " <<< "${result}" || true)" "${name} ${expected}" "$*: packets got through"
   done
 }
 
 ## A gap between two transactions: the packets do arrive.
-check_swap yes lockdown empty
+check_swap yes no lockdown empty
 
-check_swap no lockdown
-for role in gateway workstation host; do
-  check_swap no "${role}-default" lockdown
+check_swap no yes lockdown
+for ruleset in "${generated[@]}"; do
+  check_swap no yes "$(basename -- "${ruleset}" .nft)" lockdown
 done
 
 harness_summary

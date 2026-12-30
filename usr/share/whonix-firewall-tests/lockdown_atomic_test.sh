@@ -9,7 +9,7 @@
 ## nft transaction, not as many separate live nft commands.
 ##
 ## With separate commands the gateway's own output traffic is unfiltered between
-## `delete table inet filter` and the re-add of the output drop-policy chain -- a
+## `flush table inet filter` and the re-add of the output drop-policy chain -- a
 ## leak window on the fail-closed path, precisely when closure matters most. A
 ## single `nft --file` atomically replaces any still-loaded ruleset.
 ##
@@ -233,8 +233,7 @@ done
 
 expected_rules="$(cat <<'EOF'
 add table inet filter
-delete table inet filter
-add table inet filter
+flush table inet filter
 add chain inet filter input { type filter hook input priority 0; policy drop; }
 add chain inet filter forward { type filter hook forward priority 0; policy drop; }
 add chain inet filter output { type filter hook output priority 0; policy drop; }
