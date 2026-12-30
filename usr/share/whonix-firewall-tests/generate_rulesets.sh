@@ -119,6 +119,11 @@ generate() {
     cat -- "${log}" >&2
     exit 1
   fi
+  ## nft runs outside of the throwaway root and quotes an included file in its errors.
+  if grep --quiet --fixed-strings -- include "${work_dir}/${name}.nft"; then
+    printf '%s\n' "ERROR: ${name}: refusing a ruleset with 'include'" >&2
+    exit 1
+  fi
   ## Only a complete ruleset gets its final name.
   mv -- "${work_dir}/${name}.nft" "${output_dir}/${name}.nft"
 }

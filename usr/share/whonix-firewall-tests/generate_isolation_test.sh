@@ -102,6 +102,16 @@ run_generator 'printf "%s\n" "PACKAGE RAN"
 ln --symbolic -- "${host}" /var/lib/whonix-firewall'
 check_no_leak 'ruleset folder replaced by a symlink'
 
+# shellcheck disable=SC2016
+run_generator 'printf "%s\n" "PACKAGE RAN"
+mkdir -- /var/lib/whonix-firewall
+printf "%s\n" "include \"${host}/firewall.nft\"" > /var/lib/whonix-firewall/firewall.nft'
+if [ "${rc}" -ne 0 ] && [[ "${output}" = *"refusing a ruleset with 'include'"* ]] && [ ! -e "${work_dir}/out/gateway-default.nft" ]; then
+  pass 'ruleset that includes a file of the host: refused'
+else
+  fail "ruleset that includes a file of the host: not refused: ${output}"
+fi
+
 run_generator 'printf "%s\n" "PACKAGE RAN"
 cat -- /etc/whonix_firewall.d/40_link.conf
 exit 1'
