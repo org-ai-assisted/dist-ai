@@ -2445,20 +2445,32 @@ test("table expand: caption gets an Expand button that opens a cloned-table moda
   assert.ok(!modal.querySelector("#row1"), "ids stripped from the clone");
 });
 
-test("table expand: a footnote link closes the modal, a link to another page does not", () => {
-  const w = load('<div class="wiki-content"><table><caption>Compare</caption><tr>' +
-    '<td><a class="page" href="./Other.html">o</a> <a class="note" href="#cite_note-1">[1]</a></td></tr></table>' +
+test("table expand: a link to a spot on this page closes the modal, other clicks do not", () => {
+  const w = load('<div class="wiki-content"><table><caption>Compare</caption><tr><td>text ' +
+    '<a class="page" href="./Other.html#x">o</a> <a class="dead" href="#">d</a> ' +
+    '<a class="note" href="#cite_note-1">[1]</a> <a class="self">s</a></td></tr></table>' +
     '<ol><li id="cite_note-1">note</li></ol></div>');
-  w.document.querySelector(".expand-table-button").dispatchEvent(new w.Event("click", { bubbles: true }));
-  const modal = w.document.querySelector(".table-expand-modal");
-  // Stop jsdom from navigating; the app's own handler sits on the document as well.
+  w.document.querySelector("a.self").href = w.location.pathname + "#cite_note-1";
+  // Stop jsdom from navigating; the app's own handler was added to the window before.
   w.addEventListener("click", (e) => e.preventDefault());
-  const click = (sel) => modal.querySelector(sel).dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
-  click("a.page");
-  assert.ok(modal.classList.contains("active"), "a link to another page leaves the modal open");
-  click("a.note");
-  assert.ok(!modal.classList.contains("active"), "the footnote is behind the modal, so it closes");
-  assert.ok(!w.document.body.classList.contains("mini-modal-active"), "the page can scroll again");
+  const expand = () => {
+    w.document.querySelector(".expand-table-button").dispatchEvent(new w.Event("click", { bubbles: true }));
+    return w.document.querySelector(".table-expand-modal.active");
+  };
+  const click = (n, init) => n.dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
+  let modal = expand();
+  for (const sel of ["td", "a.page", "a.dead"]) click(modal.querySelector(sel));
+  for (const key of ["ctrlKey", "metaKey", "shiftKey"]) click(modal.querySelector("a.note"), { [key]: true });
+  const used = modal.querySelector("a.note");
+  used.addEventListener("click", (e) => e.preventDefault(), { once: true });
+  click(used);
+  assert.ok(modal.classList.contains("active"), "nothing on this page was opened, so the modal stays");
+  for (const sel of ["a.note", "a.self"]) {
+    modal = expand();
+    click(modal.querySelector(sel));
+    assert.ok(!modal.classList.contains("active"), sel + ": the target is behind the modal, so it closes");
+    assert.ok(!w.document.body.classList.contains("mini-modal-active"), "the page can scroll again");
+  }
 });
 
 test("comparison-more: JS reveals the control, collapses extras, button toggles them", () => {
