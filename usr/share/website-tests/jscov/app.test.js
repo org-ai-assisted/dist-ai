@@ -950,20 +950,30 @@ test("linkid: controllers with the same linkid switch together, by tab number", 
   const w = load(
     tcc(tabs("a", 3), { id: "A", linkid: "os" }) + tcc(tabs("b", 3), { id: "B", linkid: "os" }) +
     tcc(tabs("c", 2), { id: "C", linkid: "os" }) + tcc(tabs("d", 3), { id: "D", linkid: "other" }) +
-    tcc(tabs("e", 3), { id: "E" }));
-  const state = () => ["A", "B", "C", "D", "E"].map((id) => openTab(w, id)).join("");
+    tcc(tabs("e", 3), { id: "E" }) + tcc(tabs("f", 3), { id: "F" }));
+  const state = () => ["A", "B", "C", "D", "E", "F"].map((id) => openTab(w, id)).join("");
   const click = (sel) => w.document.querySelector(sel)
     .dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
   click('.tcc-tab[href="#a1"]');
-  assert.equal(state(), "11100", "a click switches every controller of the group, no other");
+  assert.equal(state(), "111000", "a click switches every controller of the group, no other");
   const pill = w.document.querySelector('.tcc-tab[href="#b1"]');
   assert.equal(pill.getAttribute("aria-selected"), "true", "the linked tab is announced as selected");
   assert.equal(w.location.hash, "#a1", "the address names the tab that was clicked");
+  click('.tcc-tab[href="#a0"]');
+  assert.equal(state(), "000000", "the first tab is a tab number like any other");
   w.document.querySelector("#B > .mininav > ul")
     .dispatchEvent(new w.KeyboardEvent("keydown", { key: "End", bubbles: true }));
-  assert.equal(state(), "22100", "the keyboard does it too; a controller without that tab stays");
+  assert.equal(state(), "220000", "the keyboard does it too; a controller without that tab stays");
   click('.tcc-tab[href="#e1"]');
-  assert.equal(state(), "22101", "a controller without linkid switches alone");
+  assert.equal(state(), "220010", "a controller without linkid switches alone");
+});
+
+test("linkid: each controller starts on its own active tab", () => {
+  const w = load(
+    tcc([{ id: "a0", label: "a", active: true }, { id: "a1", label: "b" }], { id: "A", linkid: "os" }) +
+    tcc([{ id: "b0", label: "a" }, { id: "b1", label: "b", active: true }], { id: "B", linkid: "os" }));
+  assert.equal(openTab(w, "A"), 0);
+  assert.equal(openTab(w, "B"), 1);
 });
 
 test("linkid: a link to a tab switches the linked controllers", () => {
@@ -973,6 +983,16 @@ test("linkid: a link to a tab switches the linked controllers", () => {
     { hash: "#a1" });
   assert.equal(openTab(w, "A"), 1);
   assert.equal(openTab(w, "B"), 1);
+});
+
+test("linkid: a stray section in a tab leaves the tabs as they are", () => {
+  const stray = '<div class="tcc-section"><p id="stray">x</p></div>';
+  const w = load(
+    tcc([{ id: "a0", label: "a", active: true, body: stray }, { id: "a1", label: "b" }], { id: "A", linkid: "os" }) +
+    tcc([{ id: "b0", label: "a", active: true }, { id: "b1", label: "b" }], { id: "B", linkid: "os" }),
+    { hash: "#stray" });
+  assert.equal(openTab(w, "A"), 0);
+  assert.equal(openTab(w, "B"), 0);
 });
 
 test("linkid: a nested controller does not switch the one around it", () => {
