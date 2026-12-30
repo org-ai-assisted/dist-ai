@@ -2443,6 +2443,7 @@ fi
 
 ## --skip: drop named suite entrypoints (e.g. one temporarily broken / pending a
 ## merge) so the rest of a component's suites can still gate PRs.
+requested_skips=()
 if [ "${#skip_suites[@]}" -gt 0 ]; then
    filtered=()
    for item in "${selected[@]}"; do
@@ -2457,13 +2458,7 @@ if [ "${#skip_suites[@]}" -gt 0 ]; then
       if [ "${skip_this}" = "false" ]; then
          filtered+=( "${item}" )
       else
-         ## Announce it (but not in --list, whose output is machine-readable
-         ## 'category:suite' lines only). A dropped suite that emits no line and
-         ## no counter makes the summary byte-identical in shape to a full green
-         ## run, so two PR-gating suites could be removed invisibly.
-         if [ "${list_only}" != "true" ]; then
-            emit "$( printf '%-38s %-12s %s' "${suite}" "[${item%%:*}]" 'SKIPPED-BY-REQUEST' )"
-         fi
+         requested_skips+=( "${item}" )
          requested_skip_count=$(( requested_skip_count + 1 ))
       fi
    done
@@ -2546,6 +2541,12 @@ export MYPY_CACHE_DIR="${log_dir}/mypy-cache"
 
 emit "== dist-ai-tests-all: $( date --utc '+%Y-%m-%dT%H:%M:%SZ' ) =="
 [ -n "${repo_root}" ] && emit "== repo-root: ${repo_root} =="
+## A dropped suite that emits no line and no counter makes the summary byte-identical in shape
+## to a full green run, so two PR-gating suites could be removed invisibly. Only here, since the
+## --progress file may be below DIST_AI_TESTS_LOG_DIR, created above.
+for item in "${requested_skips[@]}"; do
+   emit "$( printf '%-38s %-12s %s' "${item#*:}" "[${item%%:*}]" 'SKIPPED-BY-REQUEST' )"
+done
 
 for item in "${selected[@]}"; do
    category="${item%%:*}"

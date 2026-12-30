@@ -63,10 +63,13 @@ fail() {
    failures=$(( failures + 1 ))
 }
 
-## $@: env arguments. Exit 2 is the orchestrator's verdict for a run that executed nothing.
+## $1: --progress file, $2...: env arguments. Exit 2 is the orchestrator's verdict for a run that
+## executed nothing.
 empty_run() {
-   local rc=0 output
-   output="$( env "$@" DIST_AI_IN_SANDBOX=1 "${ORCH}" --component pyte --skip pyte-tests 2>&1 )" || rc=$?
+   local rc=0 output progress="$1"
+   shift
+   output="$( env "$@" DIST_AI_IN_SANDBOX=1 "${ORCH}" --component pyte --skip pyte-tests \
+      --progress "${progress}" 2>&1 )" || rc=$?
    if [ "${rc}" -ne 2 ]; then
       fail "an empty run exited ${rc}, expected 2: ${output}"
    fi
@@ -74,7 +77,10 @@ empty_run() {
 
 ## ---- preserve ON: an unguessable subdir survives under DIST_AI_TESTS_LOG_DIR -----------
 log_home="${scratch}/logs"
-empty_run "DIST_AI_TESTS_LOG_DIR=${log_home}"
+empty_run "${log_home}/progress" "DIST_AI_TESTS_LOG_DIR=${log_home}"
+if ! grep --quiet -- 'SKIPPED-BY-REQUEST' "${log_home}/progress"; then
+   fail "the skipped suite is not named in a --progress file below DIST_AI_TESTS_LOG_DIR"
+fi
 
 shopt -s nullglob
 preserved=( "${log_home}"/dist-ai-tests-all.* )
@@ -95,7 +101,7 @@ fi
 if type -P safe-rm >/dev/null 2>&1; then
    off_tmp="${scratch}/off_tmp"
    mkdir -p -- "${off_tmp}"
-   empty_run --unset=DIST_AI_TESTS_LOG_DIR "TMPDIR=${off_tmp}" "TMP=${off_tmp}"
+   empty_run "${scratch}/progress" --unset=DIST_AI_TESTS_LOG_DIR "TMPDIR=${off_tmp}" "TMP=${off_tmp}"
    shopt -s nullglob
    leaked=( "${off_tmp}"/dist-ai-tests-all.* )
    shopt -u nullglob
