@@ -7,7 +7,7 @@
 
 ## Helper of packet_verdict_test.sh, run by ruleset_netns.sh: send the packets of
 ## send_packets.py and print what the loaded ruleset did with them, a line each:
-##   neighbor-discovery works|fails
+##   neighbor-discovery by-peer|by-machine works|fails
 ##   DIRECTION PROTOCOL CASE SENT NONFIRST ACCEPTED
 ## SENT: packets that reached the machine. NONFIRST: accepted fragments that are
 ## not the first one, so have no port to filter by. ACCEPTED: accepted packets
@@ -26,17 +26,27 @@ script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 ## Not 'ip -netns': it mounts /sys, which a container denies.
 in_peer=( nsenter --net=/run/netns/peer -- )
 
-## The datagram makes the neighbor ask for the address of this machine.
-"${in_peer[@]}" bash -c 'printf "%s" x > /dev/udp/fd19:c33d:88bc::10/9'
-discovery=fails
-for _ in {1..30}; do
-  if [ -n "$("${in_peer[@]}" ip -json neighbor show to fd19:c33d:88bc::10 dev peer0 | jq --raw-output '.[].lladdr // empty')" ]; then
-    discovery=works
-    break
-  fi
-  sleep 0.1
-done
-printf '%s\n' "neighbor-discovery ${discovery}"
+## Look up the link-layer address of ADDRESS, with ip run by PREFIX.
+## Usage: discover LABEL ADDRESS INTERFACE [PREFIX...]
+discover() {
+  local label="$1" address="$2" interface="$3" result=fails
+  shift 3
+  ## A solicitation of the other side leaves an entry, too.
+  "$@" ip neighbor flush to "${address}" dev "${interface}"
+  ## 'use' starts a lookup without a packet, which the ruleset may reject before that.
+  "$@" ip neighbor replace "${address}" dev "${interface}" use
+  for _ in {1..30}; do
+    if [ -n "$("$@" ip -json neighbor show to "${address}" dev "${interface}" | jq --raw-output '.[].lladdr // empty')" ]; then
+      result=works
+      break
+    fi
+    sleep 0.1
+  done
+  printf '%s\n' "neighbor-discovery ${label} ${result}"
+}
+
+discover by-peer fd19:c33d:88bc::10 peer0 "${in_peer[@]}"
+discover by-machine fd19:c33d:88bc::11 eth1
 
 own_mac="$(ip -json link show dev eth1 | jq --raw-output '.[0].address')"
 peer_mac="$("${in_peer[@]}" ip -json link show dev peer0 | jq --raw-output '.[0].address')"

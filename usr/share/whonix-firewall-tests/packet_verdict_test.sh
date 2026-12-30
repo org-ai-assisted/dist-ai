@@ -82,7 +82,7 @@ load() {
   fi
   while read -r direction protocol case sent_count nonfirst_count accepted_count; do
     if [ "${direction}" = "neighbor-discovery" ]; then
-      discovery["${name}"]="${protocol}"
+      discovery["${name} ${protocol}"]="${case}"
       continue
     fi
     key="${direction} ${protocol} ${case}"
@@ -106,7 +106,9 @@ for name in "${names[@]:1}"; do
     continue
   fi
   check_eq "${#sent[@]}" 44 "${name}: all cases ran"
-  check_eq "${discovery["${name}"]}" works "${name}: neighbor discovery"
+  for label in by-peer by-machine; do
+    check_eq "${discovery["${name} ${label}"]}" works "${name}: neighbor discovery ${label}"
+  done
 
   wrong=()
   for key in "${!sent[@]}"; do
