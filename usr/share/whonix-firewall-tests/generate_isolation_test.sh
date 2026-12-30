@@ -102,25 +102,25 @@ run_generator 'printf "%s\n" "PACKAGE RAN"
 ln --symbolic -- "${host}" /var/lib/whonix-firewall'
 check_no_leak 'ruleset folder replaced by a symlink'
 
-## Usage: check_include_refused DESCRIPTION
+## Usage: check_include_refused DESCRIPTION GREP_STATUS
 check_include_refused() {
   # shellcheck disable=SC2016
   run_generator 'printf "%s\n" "PACKAGE RAN"
 mkdir -- /var/lib/whonix-firewall
 printf "%s\n" "include \"${host}/firewall.nft\"" > /var/lib/whonix-firewall/firewall.nft'
-  if [ "${rc}" -ne 0 ] && [[ "${output}" = *"refusing a ruleset with 'include'"* ]] && [ ! -e "${work_dir}/out/gateway-default.nft" ]; then
+  if [ "${rc}" -ne 0 ] && [[ "${output}" = *"refusing a ruleset with 'include' (grep exited $2)"* ]] && [ ! -e "${work_dir}/out/gateway-default.nft" ]; then
     pass "$1: refused"
   else
     fail "$1: not refused: ${output}"
   fi
 }
-check_include_refused 'ruleset that includes a file of the host'
+check_include_refused 'ruleset that includes a file of the host' 0
 
 ## As when grep runs out of memory on a very long line.
 mkdir -- "${work_dir}/bin"
 printf '%s\n' '#!/bin/sh' 'exit 2' > "${work_dir}/bin/grep"
 chmod -- 0755 "${work_dir}/bin/grep"
-PATH="${work_dir}/bin:${PATH}" check_include_refused 'ruleset that grep could not search'
+PATH="${work_dir}/bin:${PATH}" check_include_refused 'ruleset that grep could not search' 2
 
 run_generator 'printf "%s\n" "PACKAGE RAN"
 cat -- /etc/whonix_firewall.d/40_link.conf
