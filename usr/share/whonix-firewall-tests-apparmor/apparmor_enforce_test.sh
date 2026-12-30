@@ -85,6 +85,10 @@ cleanup() {
   if [ -n "${loaded}" ]; then
     ## Fails for a profile that could not be loaded.
     apparmor_parser --remove --Include "${profiles}" -- "${profiles}/whonix-firewall" || true
+    if grep --fixed-strings -- whonix /sys/kernel/security/apparmor/profiles >&2; then
+      printf '%s\n' "FATAL: these profiles are still loaded, see ${profiles}" >&2
+      exit 1
+    fi
   fi
   safe-rm --recursive --force -- "${work_dir}"
 }
