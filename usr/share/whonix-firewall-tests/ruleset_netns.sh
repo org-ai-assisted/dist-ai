@@ -43,10 +43,12 @@ ip link add eth1 type veth peer name peer0 netns peer
 ip address add "10.152.152.${own}/18" dev eth1
 ip address add "fd19:c33d:88bc::${own}/64" dev eth1 nodad
 ip link set dev eth1 up
-ip -netns peer address add "10.152.152.${peer}/18" dev peer0
-ip -netns peer address add "fd19:c33d:88bc::${peer}/64" dev peer0 nodad
-ip -netns peer link set dev lo up
-ip -netns peer link set dev peer0 up
+## Not 'ip -netns': it mounts /sys, which a container denies.
+in_peer=( nsenter --net=/run/netns/peer -- )
+"${in_peer[@]}" ip address add "10.152.152.${peer}/18" dev peer0
+"${in_peer[@]}" ip address add "fd19:c33d:88bc::${peer}/64" dev peer0 nodad
+"${in_peer[@]}" ip link set dev lo up
+"${in_peer[@]}" ip link set dev peer0 up
 
 if [ "${ruleset}" != "none" ]; then
   nft --file "${ruleset}"

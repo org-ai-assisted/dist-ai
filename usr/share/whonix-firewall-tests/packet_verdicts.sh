@@ -23,11 +23,14 @@ export LC_ALL=C
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
+## Not 'ip -netns': it mounts /sys, which a container denies.
+in_peer=( nsenter --net=/run/netns/peer -- )
+
 ## The datagram makes the neighbor ask for the address of this machine.
-ip netns exec peer bash -c 'printf "%s" x > /dev/udp/fd19:c33d:88bc::10/9'
+"${in_peer[@]}" bash -c 'printf "%s" x > /dev/udp/fd19:c33d:88bc::10/9'
 discovery=fails
 for _ in {1..30}; do
-  if [ -n "$(ip -netns peer -json neighbor show to fd19:c33d:88bc::10 dev peer0 | jq --raw-output '.[].lladdr // empty')" ]; then
+  if [ -n "$("${in_peer[@]}" ip -json neighbor show to fd19:c33d:88bc::10 dev peer0 | jq --raw-output '.[].lladdr // empty')" ]; then
     discovery=works
     break
   fi
@@ -36,7 +39,7 @@ done
 printf '%s\n' "neighbor-discovery ${discovery}"
 
 own_mac="$(ip -json link show dev eth1 | jq --raw-output '.[0].address')"
-peer_mac="$(ip -netns peer -json link show dev peer0 | jq --raw-output '.[0].address')"
+peer_mac="$("${in_peer[@]}" ip -json link show dev peer0 | jq --raw-output '.[0].address')"
 ## Otherwise raw packets wait for an address resolution that the ruleset may block.
 ip neighbor replace 10.152.152.11 lladdr "${peer_mac}" dev eth1
 ip neighbor replace fd19:c33d:88bc::11 lladdr "${peer_mac}" dev eth1
@@ -68,7 +71,7 @@ table inet probe {
 }
 EOF
 
-ip netns exec peer "${script_dir}/send_packets.py" wire 100 \
+"${in_peer[@]}" "${script_dir}/send_packets.py" wire 100 \
   10.152.152.11 10.152.152.10 fd19:c33d:88bc::11 fd19:c33d:88bc::10 "${own_mac}" > /run/input
 "${script_dir}/send_packets.py" local 200 \
   10.152.152.10 10.152.152.11 fd19:c33d:88bc::10 fd19:c33d:88bc::11 > /run/output
