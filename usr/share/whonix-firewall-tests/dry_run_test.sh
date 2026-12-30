@@ -22,6 +22,8 @@ source "${script_dir}/firewall_lib.bash"
 # shellcheck source=../dist-ai-tests-common/harness.bash
 source "${script_dir}/../dist-ai-tests-common/harness.bash"
 
+## Before a possible sudo: an absent package is a skip.
+firewall_require_subject /usr/libexec/whonix-firewall/firewall-common
 firewall_need_userns "$@"
 
 rulesets="$(mktemp --directory)"
