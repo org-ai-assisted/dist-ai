@@ -31,13 +31,13 @@ class TestTorSocksPortReachability(ScenarioTestBase):
             self.check(self.FILE), 'check_tor_socks_port_reachability',
             env_setup=(f'verbose=1\nVM={vm}\nCURL=fake_curl\nCURL_VERBOSE=""\n'
                        'TEMP_DIR=/nonexistent\ncheck_socks_port_open_test=0'),
-            ## is-enabled exits non-zero for anything but an enabled unit.
+            ## is-enabled exits zero for a static unit, too, which is not an enabled one.
             ## With --root=/ the AppArmor profile would deny reading the unit files.
             stubs=(f'fake_curl() {{ return {curl_rc}; }}\n'
                    'systemctl() {\n'
                    '  [ "$*" = "is-enabled whonix-firewall-timesync.path" ] || return 99\n'
                    f'  echo "{setting}"\n'
-                   f'  case "{setting}" in enabled*) return 0 ;; esac\n'
+                   f'  case "{setting}" in enabled*|static) return 0 ;; esac\n'
                    '  return 1\n'
                    '}'),
             hide_dirs=['/run/qubes', '/run/sdwdate'],
@@ -60,6 +60,7 @@ class TestTorSocksPortReachability(ScenarioTestBase):
                 ('Whonix-Workstation', 'enabled', True),
                 ('Whonix-Workstation', 'disabled', False),
                 ('Whonix-Workstation', 'masked', False),
+                ('Whonix-Workstation', 'static', False),
                 ('Whonix-Workstation', 'not-found', False),
                 ('Whonix-Gateway', 'enabled', False)):
             with self.subTest(vm=vm, setting=setting, synced=synced):
@@ -79,6 +80,7 @@ class TestTorSocksPortReachability(ScenarioTestBase):
                 r = self.run_check(vm, 'disabled', 28)
                 self.assertTrue(r.has_severity('warning'))
                 self.assertEqual('Gateway likely powered off' in r.joined(), blamed)
+                self.assertEqual(r.exit_code, '1')
 
 
 if __name__ == '__main__':
