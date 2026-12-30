@@ -30,6 +30,9 @@ if [ -d "${script_dir}/../share/dist-ai-registry-tests" ]; then
 else
    share='/usr/share/dist-ai-registry-tests'
 fi
+# shellcheck source=../share/dist-ai-tests-common/exec-tmpdir.bash
+source "${share}/../dist-ai-tests-common/exec-tmpdir.bash"
+use_exec_tmpdir
 
 ## Every *_test.sh payload runs, and all of them run: a payload that fails must
 ## not hide the ones after it, and a payload added to the directory must not

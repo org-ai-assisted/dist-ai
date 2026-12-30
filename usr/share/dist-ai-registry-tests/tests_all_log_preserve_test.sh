@@ -14,8 +14,8 @@
 ## UNGUESSABLE subdir under it (symlink-preplant defense kept) and PRESERVE it on exit.
 ## Canary: the old unconditional remove deletes the subdir even when the env names a home.
 ##
-## Fast: --list-components exits right after the log dir is set up, exercising the lifecycle
-## without running a single suite. No root, no network.
+## Fast: a run whose only suite is skipped exercises the lifecycle without running a suite.
+## No root, no network.
 
 set -o errexit
 set -o nounset
@@ -63,9 +63,18 @@ fail() {
    failures=$(( failures + 1 ))
 }
 
+## $@: env arguments. Exit 2 is the orchestrator's verdict for a run that executed nothing.
+empty_run() {
+   local rc=0 output
+   output="$( env "$@" DIST_AI_IN_SANDBOX=1 "${ORCH}" --component pyte --skip pyte-tests 2>&1 )" || rc=$?
+   if [ "${rc}" -ne 2 ]; then
+      fail "an empty run exited ${rc}, expected 2: ${output}"
+   fi
+}
+
 ## ---- preserve ON: an unguessable subdir survives under DIST_AI_TESTS_LOG_DIR -----------
 log_home="${scratch}/logs"
-DIST_AI_TESTS_LOG_DIR="${log_home}" "${ORCH}" --list-components >/dev/null 2>&1 || true
+empty_run "DIST_AI_TESTS_LOG_DIR=${log_home}"
 
 shopt -s nullglob
 preserved=( "${log_home}"/dist-ai-tests-all.* )
@@ -79,14 +88,14 @@ fi
 ## ---- preserve OFF: the default run removes its own log dir ------------------------------
 ## The removal uses safe-rm, which dist-ai-tests-all deliberately TOLERATES missing on a bare
 ## CI runner (the dir then legitimately lingers), so only assert removal when safe-rm can
-## actually remove -- else this is a false FAIL. Isolate TMP to a PRIVATE empty dir so a
+## actually remove -- else this is a false FAIL. Isolate TMPDIR and TMP to a PRIVATE empty dir so a
 ## CONCURRENT dist-ai-tests-all run's own ${TMP}/dist-ai-tests-all.* is not miscounted as a
 ## leak, AND unset any ambient DIST_AI_TESTS_LOG_DIR -- the orchestrator that runs this very
 ## suite EXPORTS it, and inheriting it would silently run this case in PRESERVE mode.
 if type -P safe-rm >/dev/null 2>&1; then
    off_tmp="${scratch}/off_tmp"
    mkdir -p -- "${off_tmp}"
-   env --unset=DIST_AI_TESTS_LOG_DIR TMP="${off_tmp}" "${ORCH}" --list-components >/dev/null 2>&1 || true
+   empty_run --unset=DIST_AI_TESTS_LOG_DIR "TMPDIR=${off_tmp}" "TMP=${off_tmp}"
    shopt -s nullglob
    leaked=( "${off_tmp}"/dist-ai-tests-all.* )
    shopt -u nullglob
