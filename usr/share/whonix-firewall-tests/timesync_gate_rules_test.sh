@@ -42,7 +42,11 @@ cp -- "${script_dir}"/{ruleset_netns.sh,probe_gate.py} "${work_dir}/"
 ## Usage: start ROLE USER
 declare -A pids=()
 start() {
-  local role="$1" user="$2" name="$1-$2" sdwdate=107 tor=101
+  local role="$1" user="$2" name="$1-$2" sdwdate=107 tor=101 own=10 peer=11
+  if [ "${role}" = "workstation" ]; then
+    own=11
+    peer=10
+  fi
   case "${user}" in
     sdwdate)
       sdwdate=0
@@ -54,8 +58,8 @@ start() {
   sed --expression="s/skuid \"sdwdate\"/skuid ${sdwdate}/" --expression="s/skuid \"debian-tor\"/skuid ${tor}/" \
     -- "${firewall_repo}/usr/libexec/whonix-firewall/timesync-gate-${role}.nft" > "${work_dir}/${name}.nft"
   timeout --kill-after=5 60 unshare --user --map-root-user --net --mount -- \
-    bash "${work_dir}/ruleset_netns.sh" none 10 11 \
-    python3 -Bsu "${work_dir}/probe_gate.py" "${work_dir}/${name}.nft" \
+    bash "${work_dir}/ruleset_netns.sh" none "${own}" "${peer}" \
+    python3 -Bsu "${work_dir}/probe_gate.py" "${work_dir}/${name}.nft" "${own}" "${peer}" \
     > "${work_dir}/${name}.verdicts" 2> "${work_dir}/${name}.log" &
   pids["${name}"]="$!"
 }
@@ -80,7 +84,7 @@ check_common() {
   if [ "${rc}" -ne 0 ]; then
     cat -- "${work_dir}/${name}.log" >&2
   fi
-  check_eq "$(wc --lines < "${work_dir}/${name}.verdicts")" 79 "${name}: all probes ran"
+  check_eq "$(wc --lines < "${work_dir}/${name}.verdicts")" 87 "${name}: all probes ran"
   check_ports "${name}" incoming open ""
   check_ports "${name}" local timeout ""
   check_ports "${name}" own timeout ""
@@ -111,25 +115,28 @@ for name in gateway-program gateway-sdwdate; do
   done
   check_ports "${name}" udp-local open "7777"
   check_ports "${name}" peer open ""
+  check_ports "${name}" private open ""
   check_ports "${name}" public open ""
   check_ports "${name}" udp-peer open ""
 done
 
 check_common gateway-tor
 check_ports gateway-tor peer open "80 9050 9051 9108"
+check_ports gateway-tor private open "80 9050 9051 9108"
 check_ports gateway-tor public open "80 9050 9051 9108"
 
 for name in workstation-program workstation-sdwdate; do
   check_common "${name}"
   peer="9051"
-  public=""
+  far=""
   if [ "${name}" = "workstation-sdwdate" ]; then
     peer="9051 9108"
-    public="9108"
+    far="9051 9108"
   fi
   check_ports "${name}" local open "5300 5400 8080 9040 9041 9050 9051 9100 9108 9150 9229"
   check_ports "${name}" peer open "${peer}"
-  check_ports "${name}" public open "${public}"
+  check_ports "${name}" private open "${far}"
+  check_ports "${name}" public open "${far}"
   check_ports "${name}" udp-peer open ""
 done
 

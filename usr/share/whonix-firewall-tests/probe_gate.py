@@ -8,14 +8,15 @@
 """
 Helper of timesync_gate_rules_test.sh, run by ruleset_netns.sh without a ruleset:
 open two connections, load RULESET over them, and try all kinds of traffic.
-The machine is 10.152.152.10, the peer 10.152.152.11 and 203.0.113.1.
+OWN and PEER are the host parts, as for ruleset_netns.sh. The peer also has the
+addresses 10.192.0.1, where Tor maps onions, and 203.0.113.1.
 
-Usage: probe_gate.py RULESET
+Usage: probe_gate.py RULESET OWN PEER
 
 Prints a line per result:
   local IPv4|IPv6 PORT open|refused|timeout
   own IPv4|IPv6 PORT open|refused|timeout
-  peer|public IPv4|IPv6 PORT open|blocked
+  peer|private|public IPv4|IPv6 PORT open|blocked
   udp-local|udp-peer IPv4|IPv6 PORT open|blocked
   incoming IPv4|IPv6 PORT open|blocked
   source-port refused|timeout
@@ -38,8 +39,9 @@ V4 = socket.AF_INET
 V6 = socket.AF_INET6
 ADDRESSES = {
     "local": {V4: "127.0.0.1", V6: "::1"},
-    "own": {V4: "10.152.152.10", V6: "fd19:c33d:88bc::10"},
-    "peer": {V4: "10.152.152.11", V6: "fd19:c33d:88bc::11"},
+    "own": {V4: f"10.152.152.{sys.argv[2]}", V6: f"fd19:c33d:88bc::{sys.argv[2]}"},
+    "peer": {V4: f"10.152.152.{sys.argv[3]}", V6: f"fd19:c33d:88bc::{sys.argv[3]}"},
+    "private": {V4: "10.192.0.1", V6: "fd00::1"},
     "public": {V4: "203.0.113.1", V6: "2001:db8::1"},
 }
 ANY = {V4: "0.0.0.0", V6: "::"}
@@ -60,17 +62,19 @@ class Peer:
         os.close(self.own)
 
 
-def add_public_addresses():
-    """Give the peer addresses that are not private."""
+def add_far_addresses():
+    """Give the peer addresses outside of the subnet."""
     in_peer = ("nsenter", "--net=/run/netns/peer", "--")
-    for command in (
-            (*in_peer, "ip", "address", "add", "203.0.113.1/32", "dev", "peer0"),
-            (*in_peer, "ip", "address", "add", "2001:db8::1/128", "dev", "peer0", "nodad"),
-            ## Not 'dev eth1': with arp_ignore=2, the peer does not answer for an
-            ## address outside of the subnet.
-            ("ip", "route", "add", "203.0.113.1/32", "via", ADDRESSES["peer"][V4]),
-            ("ip", "route", "add", "2001:db8::1/128", "via", ADDRESSES["peer"][V6])):
-        subprocess.run(command, check=True)
+    for place in ("private", "public"):
+        address, address6 = ADDRESSES[place][V4], ADDRESSES[place][V6]
+        for command in (
+                (*in_peer, "ip", "address", "add", f"{address}/32", "dev", "peer0"),
+                (*in_peer, "ip", "address", "add", f"{address6}/128", "dev", "peer0", "nodad"),
+                ## Not 'dev eth1': with arp_ignore=2, the peer does not answer for an
+                ## address outside of the subnet.
+                ("ip", "route", "add", f"{address}/32", "via", ADDRESSES["peer"][V4]),
+                ("ip", "route", "add", f"{address6}/128", "via", ADDRESSES["peer"][V6])):
+            subprocess.run(command, check=True)
 
 
 def listen(family, port, kind=socket.SOCK_STREAM):
@@ -124,7 +128,7 @@ def deliver(sender, receiver):
 
 def main():
     """Load the ruleset and print the results."""
-    add_public_addresses()
+    add_far_addresses()
 
     keep = [listen(family, port) for family in (V4, V6)
             for port in {*LOCAL_PORTS, *INCOMING_PORTS} - {22}]
@@ -158,7 +162,8 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
         for family in (V4, V6):
             for place, ports in (("local", LOCAL_PORTS), ("own", LOCAL_PORTS),
-                                 ("peer", PEER_PORTS), ("public", PEER_PORTS)):
+                                 ("peer", PEER_PORTS), ("private", PEER_PORTS),
+                                 ("public", PEER_PORTS)):
                 for port in ports:
                     jobs.append((
                         f"{place} {NAMES[family]} {port}",
@@ -177,7 +182,7 @@ def main():
                             pool.submit(send, client, listener, ADDRESSES[place][family], port)))
         ## A port of Tor as the source port, to a port where nothing listens.
         client = socket.socket(V4)
-        client.bind((ADDRESSES["local"][V4], 9060))
+        client.bind((ADDRESSES["local"][V4], 9101))
         jobs.append(("source-port", pool.submit(connect, client, ADDRESSES["local"][V4], 8081)))
         jobs.append(("established to-peer", pool.submit(deliver, outgoing, outgoing_end)))
         jobs.append(("established from-peer", pool.submit(deliver, incoming, incoming_end)))
@@ -185,7 +190,7 @@ def main():
     for name, job in jobs:
         verdict = job.result()
         ## A plain reject shows up late over IPv6. Only on localhost it matters how.
-        if name.split()[0] in ("peer", "public", "incoming") and verdict != "open":
+        if name.split()[0] in ("peer", "private", "public", "incoming") and verdict != "open":
             verdict = "blocked"
         print(name, verdict)
 

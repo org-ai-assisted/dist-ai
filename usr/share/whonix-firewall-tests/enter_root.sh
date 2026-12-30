@@ -44,6 +44,11 @@ for dir in /usr/bin /usr/sbin /usr/lib /usr/lib64 /etc/alternatives; do
     bind_ro "${dir}" "${dir}"
   fi
 done
+## The machine may have the package installed. Its units must not count.
+if [ -d "${root}/usr/lib/systemd/system" ]; then
+  mkdir -- "${root}/no-units"
+  bind_ro "${root}/no-units" /usr/lib/systemd/system
+fi
 bind_ro "${helper_scripts}" /usr/libexec/helper-scripts
 bind_ro "${firewall_repo}/usr/libexec/whonix-firewall" /usr/libexec/whonix-firewall
 bind_ro "${firewall_repo}/usr/bin" /package

@@ -5,8 +5,8 @@
 
 ## AI-Assisted
 
-## Which units the package enables on a first installation. Runs the step of
-## debian/rules and the install script that it generates, on a throwaway root.
+## Which units the package enables on a first installation. Runs the debhelper step
+## for units and the install script that it generates, on a throwaway root.
 
 set -o errexit
 set -o nounset
@@ -22,7 +22,10 @@ source "${script_dir}/firewall_lib.bash"
 # shellcheck source=../dist-ai-tests-common/harness.bash
 source "${script_dir}/../dist-ai-tests-common/harness.bash"
 
-firewall_require_subject /debian/rules /usr/lib/systemd/system/whonix-firewall.service
+firewall_require_subject \
+  /debian/rules \
+  /usr/lib/systemd/system/whonix-firewall.service \
+  /usr/lib/systemd/system-preset/50-whonix-firewall.preset
 
 work_dir="$(mktemp --directory)"
 # shellcheck disable=SC2317  # invoked by the EXIT trap
@@ -32,16 +35,26 @@ cleanup() {
 trap cleanup EXIT
 
 root="${work_dir}/debian/whonix-firewall"
-mkdir --parents -- "${root}/usr/lib/systemd" "${work_dir}/stubs"
+mkdir --parents -- "${root}/usr/bin" "${root}/usr/lib" "${work_dir}/stubs"
 cp --recursive --no-target-directory -- "${firewall_repo}/debian" "${work_dir}/debian"
-cp --recursive -- "${firewall_repo}/usr/lib/systemd/system" "${root}/usr/lib/systemd/"
+cp --recursive -- "${firewall_repo}/usr/lib/systemd" "${root}/usr/lib/"
+## deb-systemd-helper ignores presets if the root has no systemctl.
+ln --symbolic -- /usr/bin/systemctl "${root}/usr/bin/systemctl"
 
-( cd -- "${work_dir}" && debian/rules override_dh_installsystemd ) >&2
+if grep --quiet -- dh_installsystemd "${firewall_repo}/debian/rules"; then
+  result_fail "FATAL: debian/rules overrides dh_installsystemd, which this test does not run"
+fi
+( cd -- "${work_dir}" && dh_installsystemd ) >&2
 
 ## The script reloads and starts the units on a machine with systemd.
-for tool in systemctl deb-systemd-invoke; do
-  ln --symbolic -- /usr/bin/true "${work_dir}/stubs/${tool}"
-done
+ln --symbolic -- /usr/bin/true "${work_dir}/stubs/deb-systemd-invoke"
+cat > "${work_dir}/stubs/systemctl" <<'EOS'
+#!/bin/bash
+if [[ " $* " = *" preset "* ]]; then
+  exec /usr/bin/systemctl "$@"
+fi
+EOS
+chmod -- +x "${work_dir}/stubs/systemctl"
 shopt -s nullglob
 snippets=(
   "${work_dir}"/debian/.debhelper/generated/whonix-firewall/postinst.*
@@ -49,7 +62,7 @@ snippets=(
 )
 shopt -u nullglob
 if [ "${#snippets[@]}" -eq 0 ]; then
-  result_fail "FATAL: debian/rules generated no install script"
+  result_fail "FATAL: dh_installsystemd generated no install script"
 fi
 cat -- "${snippets[@]}" > "${work_dir}/postinst"
 env PATH="${work_dir}/stubs:${PATH}" DPKG_ROOT="${root}" DPKG_MAINTSCRIPT_PACKAGE=whonix-firewall \

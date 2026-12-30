@@ -105,6 +105,11 @@ cp --recursive --no-dereference -- "${firewall_repo}/usr/libexec/whonix-firewall
 mkdir -- "${layers}/etc"
 cp --recursive --no-dereference -- "${firewall_repo}/etc/whonix_firewall.d" "${layers}/etc/"
 safe-rm --force -- "${layers}/etc/whonix_firewall.d/50_user.conf"
+## The rulesets name these users, which the machine may lack.
+sed --expression='/^debian-tor:/d' --expression='/^sdwdate:/d' -- /etc/passwd > "${layers}/etc/passwd"
+printf '%s\n' \
+  'debian-tor:x:64101:65534::/nonexistent:/usr/sbin/nologin' \
+  'sdwdate:x:64107:65534::/nonexistent:/usr/sbin/nologin' >> "${layers}/etc/passwd"
 if [ -n "${HELPER_SCRIPTS_PATH:-}" ]; then
   cp --recursive --no-dereference -- "${HELPER_SCRIPTS_PATH}/usr/libexec/helper-scripts" "${layers}/usr/libexec/"
 fi
@@ -260,7 +265,7 @@ for name in {,gate-}{gateway,workstation}-{direct,service} host-{direct,service}
   check_eq "$(cat -- "${work_dir}/unconfined/${name}/rc")" 0 "${name}: the unconfined run works"
 done
 for name in gate-{gateway,workstation}-{direct,service}; do
-  if grep --quiet -- 'tcp dport 9108' "${work_dir}/unconfined/${name}/loaded.nft" && [ ! -e "${work_dir}/unconfined/${name}/generated.nft" ]; then
+  if grep --quiet -- 'tcp dport .*9108' "${work_dir}/unconfined/${name}/loaded.nft" && [ ! -e "${work_dir}/unconfined/${name}/generated.nft" ]; then
     pass "${name}: the unconfined run loads the time sync gate"
   else
     fail "${name}: the unconfined run does not load the time sync gate"
