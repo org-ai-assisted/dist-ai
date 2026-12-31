@@ -96,10 +96,20 @@ check "_apt can read the store of games" as_user _apt ls -- "${parent}/games/apt
 check "the default folder is per user, then per slot" grep --quiet --fixed-strings \
   '"/srv/derivative-maker/${user_name}${dist_build_slot:+/${dist_build_slot}}"' "${dm_checkout}/variables.d/05_load-config.bsh"
 
-## dm-upgrade-from-local-repository can read the repo of another user, but not change its modes.
+## create-local-apt-repo opens a repo for all users, also one of another user, who can write to it.
+repo="${parent}/games/aptrepo_local/kicksecure"
+as_user games mkdir --parents -- "${repo}/dists/local"
+as_user games touch -- "${repo}/dists/local/Release"
+as_user games chmod --recursive o= -- "${parent}/games/aptrepo_local"
+mkdir --mode=0700 -- /srv/secret
+( cd -- /srv/secret && local_apt_repo_store_make_readable "${repo}" )
+check "_apt can read a repo made with a umask of 027" as_user _apt cat -- "${repo}/dists/local/Release"
+as_user games ln --symbolic -- /srv/secret "${parent}/games/aptrepo_local/whonix"
+( local_apt_repo_store_make_readable "${parent}/games/aptrepo_local/whonix" ) 2>/dev/null || true
+check "a symlink in a store cannot open a folder of root" test "$(stat --format=%a -- /srv/secret)" = "700"
 # shellcheck disable=SC2016  ## literal source text
-check "create-local-apt-repo changes the modes as root" refused grep --quiet --extended-regexp \
-  '^ *(chmod|find) .*"\$\{dist_apt_repository_folder\}"' "${dm_checkout}/help-steps/create-local-apt-repo"
+check "create-local-apt-repo opens the repo with this function" grep --quiet --fixed-strings \
+  'local_apt_repo_store_make_readable "${dist_apt_repository_folder}"' "${dm_checkout}/help-steps/create-local-apt-repo"
 
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
