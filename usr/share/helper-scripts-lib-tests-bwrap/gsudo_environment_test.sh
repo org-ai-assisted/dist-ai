@@ -89,6 +89,27 @@ check() {
 
 askpass="${HELPER_SCRIPTS_REPO}/usr/libexec/helper-scripts/sudo-askpass-gui"
 
+## Runs a command as the given uid. The variables with 'from-user' must not reach root.
+## Only gsudo-x needs DISPLAY: a Wayland session can be without it.
+in_namespace() {
+  local name uid
+  local -a display
+  name="$1"
+  uid="$2"
+  shift 2
+  display=( --unsetenv DISPLAY )
+  if [ "${name}" = 'gsudo-x' ]; then
+    display=( --setenv DISPLAY :0 )
+  fi
+  bwrap --new-session --unshare-user --uid "${uid}" --gid "${uid}" --bind / / --dev /dev --proc /proc --tmpfs /run \
+    --ro-bind "${work_dir}/profile" /etc/profile --setenv HOME "${work_dir}" --setenv SHELL /bin/sh \
+    --setenv XDG_CONFIG_DIRS /from-user --setenv QT_QPA_PLATFORMTHEME from-user \
+    --setenv BASH_ENV "${work_dir}/stand-ins.bsh" --setenv HELPER_SCRIPTS_PATH "${HELPER_SCRIPTS_REPO}" \
+    "${display[@]}" --setenv SUDO_USER user --setenv LANG C.UTF-8 --unsetenv LC_ALL \
+    --unsetenv SUDO_ASKPASS --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/user-bus \
+    --setenv TOOL "${HELPER_SCRIPTS_REPO}/usr/bin/${name}" "$@"
+}
+
 ## Prints the language settings that reach sudo (user) or the application (root),
 ## and the exit code if the tool fails, so that the comparison fails too.
 language_after() {
@@ -96,12 +117,7 @@ language_after() {
   name="$1"
   uid="$2"
   shift 2
-  bwrap --new-session --unshare-user --uid "${uid}" --gid "${uid}" --bind / / --dev /dev --proc /proc --tmpfs /run \
-    --ro-bind "${work_dir}/profile" /etc/profile --setenv HOME "${work_dir}" \
-    --unsetenv XDG_CONFIG_DIRS --unsetenv QT_QPA_PLATFORMTHEME \
-    --setenv BASH_ENV "${work_dir}/stand-ins.bsh" --setenv HELPER_SCRIPTS_PATH "${HELPER_SCRIPTS_REPO}" \
-    --setenv DISPLAY :0 --setenv SUDO_USER user --setenv LANG C.UTF-8 --unsetenv LC_ALL \
-    --unsetenv SUDO_ASKPASS --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/user-bus "$@" \
+  in_namespace "${name}" "${uid}" "$@" \
     bash "${HELPER_SCRIPTS_REPO}/usr/bin/${name}" sh -c 'env; busctl --user --activatable --no-legend list | sed "s/^/ACTIVATABLE=/"' > "${work_dir}/env" 2> "${work_dir}/err" \
     || { printf '%s' "exit code $? "; cat -- "${work_dir}/err" >&2; }
   grep -E '^(LANG|LC_ALL)=' -- "${work_dir}/env" | sort | tr '\n' ' ' || true
@@ -124,14 +140,14 @@ for name in gsudo-wl gsudo-x; do
     check "${name}: sudo uses the prompt without a terminal" \
       "$(grep -c '^SUDO_ARGUMENT=--askpass$' -- "${work_dir}/env" || true)" "1"
     check "${name}: takes no variables of the user to root" \
-      "$(grep '^SUDO_ARGUMENT=--preserve-env' -- "${work_dir}/env" || true)" ""
+      "$(grep -E '^SUDO_ARGUMENT=(--preserve-env|-[A-Za-z]*E|.*from-user)' -- "${work_dir}/env" || true)" ""
   done
   ## 'script' provides the terminal.
-  BASH_ENV="${work_dir}/stand-ins.bsh" HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_REPO}" DISPLAY=:0 \
-    script --quiet --return --command "bash '${HELPER_SCRIPTS_REPO}/usr/bin/${name}' true" /dev/null \
-    < /dev/null > "${work_dir}/terminal" || true
+  # shellcheck disable=SC2016  # expanded by the shell that 'script' starts
+  in_namespace "${name}" 1000 script --quiet --return --command 'bash "${TOOL}" true' /dev/null \
+    < /dev/null | tr -d '\r' > "${work_dir}/terminal" || true
   check "${name}: sudo asks in the terminal if there is one" \
-    "$(grep -c '^SUDO_ARGUMENT=--askpass' -- "${work_dir}/terminal" || true) $(grep -c '^SUDO_ARGUMENT=true' -- "${work_dir}/terminal" || true)" "0 1"
+    "$(grep -c '^SUDO_ARGUMENT=--askpass$' -- "${work_dir}/terminal" || true) $(grep -c '^SUDO_ARGUMENT=true$' -- "${work_dir}/terminal" || true)" "0 1"
 done
 
 check "the password prompt exists and is executable" "$([ -x "${askpass}" ] && printf '%s' yes)" "yes"
