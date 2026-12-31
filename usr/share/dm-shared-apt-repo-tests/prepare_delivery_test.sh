@@ -49,7 +49,7 @@ fail_count=0
 ok()  { pass_count=$(( pass_count + 1 )); printf '%s\n' "PASS: $1"; }
 bad() { fail_count=$(( fail_count + 1 )); printf '%s\n' "FAIL: $1"; }
 
-tmp="$(mktemp -d)"
+tmp="$(realpath -- "$(mktemp -d)")"
 ## safe-rm is a required dep (dist-ai CI installs it); || true so a cleanup failure cannot
 ## fire errexit inside the trap and flip the suite result.
 # shellcheck disable=SC2317  # invoked via the EXIT trap, not a direct call
@@ -131,9 +131,9 @@ else
 fi
 unlink -- "${tmp}/base/aptcache"
 rc="$(run_expose)"
-## Relative and not canonicalized: else a symlink swapped in after the check is followed.
-if [ "${rc}" = 0 ] && grep --quiet --line-regexp --fixed-strings -- \
-   "mount --no-canonicalize --bind -- ${tmp}/mirror aptcache in ${tmp}/base" "${tmp}/sudo.log"; then
+## Relative, not canonicalized and in one command: else a symlink swapped in after the check is followed.
+if [ "${rc}" = 0 ] && [ "$(cat -- "${tmp}/sudo.log")" = \
+   "mount --no-canonicalize --options bind,ro,nosymfollow -- ${tmp}/mirror aptcache in ${tmp}/base" ]; then
    ok "expose mounts on a real folder, without following a late symlink"
 else
    bad "expose on a real folder: rc=${rc}, $(cat -- "${tmp}/out.log")"

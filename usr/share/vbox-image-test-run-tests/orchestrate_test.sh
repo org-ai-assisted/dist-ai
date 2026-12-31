@@ -149,7 +149,8 @@ if grep --quiet --fixed-strings -- '--local-repo whonix' "${lanes}"; then fail "
 
 # --- E: the lane runs as root and cannot find the user who built the repo: without the folder it
 #     would test the wrong repo hours later. Refuse before any lane is dispatched. ---
-for args_s in '--local-repo whonix' '--local-repo-base /srv/derivative-maker/alice' '--local-repo whonix --local-repo-base relative/path'; do
+for args_s in '--local-repo whonix' '--local-repo-base /srv/derivative-maker/alice' '--local-repo whonix --local-repo-base relative/path' \
+   '--local-repo whonix --local-repo-base /srv/derivative-maker/alice/'; do
    reset
    rc=0
    read -r -a args_a <<< "${args_s}"

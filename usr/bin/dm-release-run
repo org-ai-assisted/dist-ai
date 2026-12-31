@@ -2349,6 +2349,9 @@ rt_lane_whonix_leak() {
 rt_local_repo_build_folder() {
    local user slot home
    case "${local_repo_base}" in
+      /srv/derivative-maker/*/*/*)
+         return 0
+         ;;
       /srv/derivative-maker/*)
          IFS=/ read -r user slot <<< "${local_repo_base#/srv/derivative-maker/}"
          ;;
@@ -2356,7 +2359,7 @@ rt_local_repo_build_folder() {
          return 0
          ;;
    esac
-   home="${DM_SOURCE_HOME:-$(getent passwd "${user}" | cut -d: -f6)}" || true
+   home="${DM_SOURCE_HOME:-$(getent passwd -- "${user}" | cut -d: -f6)}" || true
    [ -n "${home}" ] || return 0
    printf '%s' "${home}/derivative-binary${slot:+/${slot}}"
 }
@@ -2366,22 +2369,27 @@ rt_local_repo_build_folder() {
 ## checkout's live git HEAD is deliberately NOT used -- a checkout that advanced after the build no
 ## longer matches the packages sitting in the local apt repo, so HEAD would misattribute the result
 ## to a newer commit. No build-time state -> empty (recorded honestly as "", never a guessed sha).
+##
+## The builder owns the file and can swap it for a symlink or a pipe, so the BUILDER reads it, with
+## limits: root would publish the target, or hang.
 rt_local_repo_source_sha() {
-   local state line sha=''
-   state="$(rt_local_repo_build_folder)/dm-source-state"
-   if [ -r "${state}" ]; then
-      ## dm-source-state's first line is 'Source-Commit: <sha>' (sign-and-tag), or
-      ## 'Source-Commit: unrecorded' when the build did not record it. Extract the VALUE
-      ## (publishing the whole label line would be an invalid commit id); the unrecorded
-      ## sentinel -> empty (honest "").
-      line="$(head -n1 -- "${state}" 2>/dev/null || true)"
-      case "${line}" in
-         'Source-Commit: '*)
-            sha="${line#Source-Commit: }"
-            [ "${sha}" = 'unrecorded' ] && sha=''
-            ;;
-      esac
-   fi
+   local folder user content line sha=''
+   folder="$(rt_local_repo_build_folder)"
+   [ -n "${folder}" ] || return 0
+   user="${local_repo_base#/srv/derivative-maker/}"
+   user="${user%%/*}"
+   content="$(sudo -u "${user}" -- timeout --kill-after=10 10 head --bytes=4096 -- "${folder}/dm-source-state" 2>/dev/null)" || return 0
+   ## dm-source-state's first line is 'Source-Commit: <sha>' (sign-and-tag), or
+   ## 'Source-Commit: unrecorded' when the build did not record it. Extract the VALUE
+   ## (publishing the whole label line would be an invalid commit id); the unrecorded
+   ## sentinel -> empty (honest "").
+   line="${content%%$'\n'*}"
+   case "${line}" in
+      'Source-Commit: '*)
+         sha="${line#Source-Commit: }"
+         [ "${sha}" = 'unrecorded' ] && sha=''
+         ;;
+   esac
    printf '%s' "${sha}"
 }
 

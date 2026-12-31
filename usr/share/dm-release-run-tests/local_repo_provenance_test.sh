@@ -281,7 +281,15 @@ check "G: the build folder is that of the user in the repo folder" \
    "$([ "$(folder_of /srv/derivative-maker/root)" = "${root_home}/derivative-binary" ] && printf '%s' true || printf '%s' false)"
 check "G: the build folder has the slot of the repo folder" \
    "$([ "$(folder_of /srv/derivative-maker/root/s1)" = "${root_home}/derivative-binary/s1" ] && printf '%s' true || printf '%s' false)"
-for other_base in /opt/repo /srv/derivative-maker/no-such-user; do
+## The builder can swap the file for a symlink or a pipe: root must not be the one who reads it.
+read_command="$(
+   # shellcheck disable=SC2317  ## invoked indirectly by rt_local_repo_source_sha
+   sudo() { printf '%s\n' "sudo $*" >&3; }
+   rt_local_repo_source_sha 3>&1
+)"
+check "G: the builder reads the source state, with limits" \
+   "$([ "${read_command}" = "sudo -u alice -- timeout --kill-after=10 10 head --bytes=4096 -- ${g_home}/derivative-binary/dm-source-state" ] && printf '%s' true || printf '%s' false)" "${read_command}"
+for other_base in /opt/repo /srv/derivative-maker/no-such-user /srv/derivative-maker/-i /srv/derivative-maker/root/s1/extra; do
    check "G: '${other_base}' names no build folder" \
       "$([ -z "$(folder_of "${other_base}")" ] && printf '%s' true || printf '%s' false)"
 done

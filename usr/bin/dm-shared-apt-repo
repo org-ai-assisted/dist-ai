@@ -189,9 +189,8 @@ repo_dir_for() { printf '%s' "${repo_parent}/aptrepo_local/${1}"; }
 ## Expose the local Debian mirror under the shared tree (read-only bind-mount) so the guest reaches
 ## it at ${guest_mount}/aptcache via the existing 'shared' vboxsf. Idempotent (mountpoint-guarded)
 ## and GENERIC: a host without the mirror skips silently, so the guest base simply stays on its
-## configured sources. Needs root for the bind-mount (sudo; dm's build user has it). A plain
-## 'mount --bind' is read-write, so a second remount pass makes it read-only (the guest must not
-## mutate the host mirror).
+## configured sources. Needs root for the bind-mount (sudo; dm's build user has it).
+## Read-only: the guest must not mutate the host mirror.
 expose_cache() {
    if [ ! -d "${mirror_dir}" ]; then
       printf '%s\n' "${me}: no Debian mirror at ${mirror_dir}; Debian base stays on its configured sources (ok)"
@@ -204,7 +203,7 @@ expose_cache() {
    ## cache_mount is only ever bound to this one source -- there is no override-change / wrong-source
    ## case to guard here (a findmnt source-check is both unnecessary and hard to get right: --first-only
    ## reports the shadowed lower mount, a suffix compare over-matches, and an EBUSY umount is easy to
-   ## mis-handle). Bind if not yet mounted, then ALWAYS (re)assert ro + nosymfollow below.
+   ## mis-handle). Bind if not yet mounted.
    if ! mountpoint --quiet -- "${cache_mount}" 2>/dev/null; then
       ## The owner of the repo folder can swap in a symlink after the check above. So mount from
       ## inside the checked folder, and with '--no-canonicalize', which refuses a symlink as target.
@@ -212,16 +211,13 @@ expose_cache() {
          cd -- "${repo_parent}"
          [ "$(pwd -P)" = "${repo_parent}" ] || die 1 "repo folder '${repo_parent}' is not a real path; refusing to mount there"
          mkdir --parents -- "${cache_mount##*/}"
-         sudo mount --no-canonicalize --bind -- "${mirror_dir}" "${cache_mount##*/}"
+         ## All options in one call: the mount is never writable, and a separate remount would follow
+         ## a symlink. 'nosymfollow' stops the guest's vboxsf from following a symlink inside the
+         ## mirror tree out to an arbitrary host file (the guest sources name the suites directly,
+         ## so a blocked suite-alias symlink is harmless).
+         sudo mount --no-canonicalize --options bind,ro,nosymfollow -- "${mirror_dir}" "${cache_mount##*/}"
       ) || die 1 "cannot mount ${mirror_dir} on ${cache_mount}"
    fi
-   ## ALWAYS (re)assert ro + nosymfollow, even when already a mountpoint: a plain '--bind' is
-   ## read-write, and an earlier run interrupted between the bind and this remount could have left
-   ## it rw -- the mountpoint check alone would then pass over an rw mount. 'nosymfollow' stops the
-   ## guest's vboxsf from following a symlink inside the mirror tree out to an arbitrary host file
-   ## (the guest sources name the suites directly, so a blocked suite-alias symlink is harmless).
-   ## Idempotent.
-   sudo mount -o remount,ro,nosymfollow,bind -- "${cache_mount}"
    printf '%s\n' "${me}: exposed Debian mirror ${mirror_dir} -> ${cache_mount} ro,nosymfollow (guest: ${guest_mount}/aptcache)"
 }
 

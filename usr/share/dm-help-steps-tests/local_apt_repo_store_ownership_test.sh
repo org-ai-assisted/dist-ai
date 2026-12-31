@@ -402,6 +402,7 @@ fi
 
 ## --- '//' or a trailing '/': the path checks would not match -------------------
 ## 'sudo_recorder' runs nothing: a missing check must not change the owner of a real folder.
+sentinel="${workdir}/case_s.sudo"
 for base_s in "${workdir}/case_s/" "${workdir}//case_s" "//"; do
    if run_ensure "${base_s}" "${build_user}" "sudo_recorder"; then
       fail "(slashes) helper returned SUCCESS for '${base_s}'"
@@ -414,6 +415,12 @@ if run_ensure "/srv/derivative-maker" "${build_user}" "sudo_recorder"; then
    fail "(parent) helper returned SUCCESS for the parent of all stores"
 else
    pass "(parent) helper rejects the parent of all stores"
+fi
+## The helper can also fail after a privileged command that changed nothing here.
+if [ -e "${sentinel}" ]; then
+   fail "(slashes, parent) helper ran a privileged command before it rejected the path"
+else
+   pass "(slashes, parent) helper rejects the path before any privileged command"
 fi
 
 if [ "${test_failures}" -ne 0 ]; then

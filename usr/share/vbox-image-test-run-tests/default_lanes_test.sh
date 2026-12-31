@@ -224,7 +224,7 @@ lr_rc=0
 true > "${args}"
 VIT_ARGS="${args}" "${bin}" --dry-run --local-repo whonix >/dev/null 2>&1 || lr_rc=$?
 want "${lr_rc}" 64 "--local-repo without --local-repo-base rejected (exit 64)"
-for bad_base in '' 'relative/path'; do
+for bad_base in '' 'relative/path' / /srv/derivative-maker /srv/derivative-maker/alice/ /srv/derivative-maker//alice /srv/derivative-maker/alice/..; do
    lr_rc=0
    VIT_ARGS="${args}" "${bin}" --dry-run --local-repo-base "${bad_base}" --local-repo whonix >/dev/null 2>&1 || lr_rc=$?
    want "${lr_rc}" 64 "--local-repo-base '${bad_base}' rejected (exit 64)"
