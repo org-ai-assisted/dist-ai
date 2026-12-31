@@ -86,7 +86,8 @@ not_mounted() {
 for directory in /run /rw /srv; do
    mount -t tmpfs tmpfs "${directory}"
 done
-mount --make-rshared /
+## '/' stays private, as in an App Qube: a mount of PID 1 does not reach a step
+## that runs already.
 
 store=/srv/derivative-maker
 persistent=/rw/bind-dirs/srv/derivative-maker
@@ -114,6 +115,15 @@ check "App Qube: the owner is kept" test "$(stat --format='%u:%g' -- "${persiste
 step "${store}" 41_test
 check "a second build does not mount again" \
    test "$(findmnt --noheadings --list --output TARGET | grep --count --line-regexp --fixed-strings -- "${store}")" = "1"
+
+mount --make-rshared /
+shared=/srv/shared
+mkdir -- "${shared}"
+step "${shared}" 42_test new
+check "'/' is shared: what the same build step writes is persistent" test -f "/rw/bind-dirs${shared}/new"
+check "'/' is shared: mounted once" \
+   test "$(findmnt --noheadings --list --output TARGET | grep --count --line-regexp --fixed-strings -- "${shared}")" = "1"
+umount -- "${shared}"
 
 ## Reboot: the root volume is reset, Qubes reads the config.
 umount -- "${store}"
