@@ -214,13 +214,14 @@ vm_failure_summary() {
       found="$(timeout --foreground --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" zcat -- "${out_dir}/guest-memory.txt.gz" 2>/dev/null \
          | grep --extended-regexp '^(Linux version [0-9]|CAPTURE-CUT-OFF|(MESSAGE=)?(WARNING: CPU: [0-9]+ PID: |BUG: .*[0-9]|Oops: |Kernel panic - not syncing: |rcu: INFO: rcu_|INFO: task .*:[0-9]+ blocked ))' \
          | cut --characters=1-200 | grep --invert-match '%' | sort --unique | head --lines=1000)" || found+=$'\nCAPTURE-CUT-OFF'
-      problems="$(grep --invert-match --extended-regexp '^(Linux version|CAPTURE-CUT-OFF|$)' <<< "${found}" \
+      ## The nft program has own "BUG:" texts, in the memory of any guest with a firewall.
+      problems="$(grep --invert-match --extended-regexp '^(Linux version|CAPTURE-CUT-OFF|$|(MESSAGE=)?BUG: (Internal error: |chain length is |string_is_utf8\(\)))' <<< "${found}" \
          | sed 's/^MESSAGE=//' | sort --unique | head --lines=20)" || true
    fi
    if grep --quiet 'Guest Log: .* VBoxService ' -- "${out_dir}/VBox.log" 2>/dev/null; then
       printf '%s\n' 'Boot: VBoxService started.'
    else
-      printf '%s\n' 'Boot: no sign of VBoxService, the guest probably stopped before its services came up.'
+      printf '%s\n' 'Boot: no sign of VBoxService. A login prompt in screen.png: the image may lack Guest Additions. None: the boot stopped early.'
    fi
    if [ -n "${problems}" ]; then
       printf '%s\n' 'Guest kernel messages to investigate:' "${problems}"

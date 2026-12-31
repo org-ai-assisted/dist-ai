@@ -159,6 +159,7 @@ assert "a VM that was not started is not captured" test -z "$(line_of 'shot WS')
 ## The first look at the evidence, written next to it.
 summary_has() { grep --quiet --fixed-strings -- "$1" "${work}"/failures/*-gateway.*/summary.txt; }
 assert "summary: guest services never came up" summary_has 'no sign of VBoxService'
+assert "summary: missing Guest Additions named as a cause" summary_has 'may lack Guest Additions'
 assert "summary: no kernel problem claimed" summary_has 'no known problem message found'
 STUB_KERNEL_TEXT='WARNING: CPU: 1 PID: 304 at kernel/rcu/tree_exp.h:772 rcu_exp_handler+0x5c/0xf0' run_exit 2 functional >/dev/null
 assert "summary: kernel warning shown" summary_has 'WARNING: CPU: 1 PID: 304'
@@ -168,6 +169,11 @@ assert "summary: other kernel bug shown" summary_has 'BUG: soft lockup - CPU#1'
 assert "summary: other kernel bug not called the vboxguest bug" test -z "$(summary_has 'issues/940' && printf '%s' found)"
 STUB_KERNEL_TEXT='WARNING: CPU: %d PID: %d at %s:%d %pS' run_exit 2 functional >/dev/null
 assert "summary: a bare message text of the kernel image is not a problem" summary_has 'no known problem message found'
+for text in 'Internal error: Unexpected alteration of l3 expression' 'chain length is 0' \
+   'string_is_utf8() called with NULL str but non-zero len.'; do
+   STUB_KERNEL_TEXT="BUG: ${text}" run_exit 2 functional >/dev/null
+   assert "summary: nft's own text is not a kernel problem: ${text}" summary_has 'no known problem message found'
+done
 run_exit 2 functional fail >/dev/null
 assert "summary: unreadable memory is reported as UNKNOWN" summary_has 'Guest kernel: UNKNOWN'
 run_exit 2 functional empty-memory >/dev/null
