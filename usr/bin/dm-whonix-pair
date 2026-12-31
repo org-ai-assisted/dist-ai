@@ -566,6 +566,11 @@ wait_vm_off() {
    return 1
 }
 
+## Start VM $1 headless. $2 = exit code on failure: the one of VBoxManage would be a wrong verdict.
+vbox_startvm() {
+   "${VBOXMANAGE}" startvm "$1" --type headless >/dev/null || die "$2" "$1: VirtualBox cannot start the VM"
+}
+
 ## Fast-fail guard: a VM that is no longer running (crashed/aborted/powered off) will
 ## never make progress, so detect it in ONE check instead of waiting out a whole retry
 ## budget. Call in any wait loop that depends on the VM being up.
@@ -1668,7 +1673,7 @@ boot_gateway() {
    ## while Tor has no uplink to reach any guard. Reconnected before the traced boot 2 below.
    "${VBOXMANAGE}" modifyvm "${gw}" --cableconnected1 off \
       || die "${SETUP_RC}" "${gw}: cannot disconnect the external NIC for the pin-only boot"
-   "${VBOXMANAGE}" startvm "${gw}" --type headless >/dev/null
+   vbox_startvm "${gw}" "${SETUP_RC}"
    gw_started='true'
    wait_guestcontrol_ready user 300 \
       || die "${SETUP_RC}" "${gw}: guestcontrol not ready as user to pin guards -- a provisioning failure, not a WS leak"
@@ -1695,7 +1700,7 @@ boot_gateway() {
    nictrace_pcap="$(mktemp -u -t "whonix-gw-trace.XXXXXX.pcap")"
    "${VBOXMANAGE}" modifyvm "${gw}" --cableconnected1 on --nictrace1 on --nictracefile1 "${nictrace_pcap}" \
       || die "${SETUP_RC}" "${gw}: cannot reconnect the external NIC / enable --nictrace1"
-   "${VBOXMANAGE}" startvm "${gw}" --type headless >/dev/null
+   vbox_startvm "${gw}" "${SETUP_RC}"
 }
 
 ## Boot the Workstation fresh into SYSMAINT (root available for the full battery), then
@@ -1721,7 +1726,7 @@ boot_workstation_sysmaint() {
    ## sysmaint on its own. A per-run select here would have to mount the restored DIFFERENCING child,
    ## which qemu-nbd cannot read (VBox parent linkage is VBox-internal) -- it finds no filesystem.
    ## Baking the selection on the flat base in the clean-live bake sidesteps that entirely.
-   "${VBOXMANAGE}" startvm "${ws}" --type headless >/dev/null
+   vbox_startvm "${ws}" "${SETUP_RC}"
    ws_started='true'
    wait_guestcontrol_ready sysmaint 300 \
       || die "${SETUP_RC}" "${ws}: guestcontrol not ready as sysmaint -- a provisioning failure, not a WS leak"
@@ -2162,7 +2167,7 @@ boot_gateway_functional() {
    fi
    vm="${gw}"
    restore_fresh "${gw}"
-   "${VBOXMANAGE}" startvm "${gw}" --type headless >/dev/null
+   vbox_startvm "${gw}" "${SETUP_RC}"
    gw_started='true'
    wait_guestcontrol_ready user 300 \
       || die "${SETUP_RC}" "${gw}: guestcontrol not ready -- a provisioning failure, not a release FAIL"
@@ -2202,7 +2207,7 @@ boot_workstation_user() {
             || die "${SETUP_RC}" "${ws}: could not attach the local apt repo share -- provisioning gap, not a release FAIL"
       fi
    fi
-   "${VBOXMANAGE}" startvm "${ws}" --type headless >/dev/null
+   vbox_startvm "${ws}" "${SETUP_RC}"
    ws_started='true'
    wait_guestcontrol_ready user 300 \
       || die "${SETUP_RC}" "${ws}: guestcontrol not ready as user -- a provisioning failure, not a release FAIL"
@@ -2215,7 +2220,7 @@ boot_workstation_user() {
 ## flake. The single-function systemcheck run is user-agnostic (skips root_check), so it
 ## works as the user role. Both SocksPort AND TransPort must confirm (an OR would pass a
 ## half-broken Tor). Fail CLOSED (SETUP_RC) if Tor never confirms: a provisioning/bootstrap
-## gap, not a release FAIL.
+## gap, not a release FAIL. With $1 = upgraded, FAIL_RC: Tor worked until the upgrade.
 ws_func_tor_gate() {
    local attempt port ok
    for attempt in $(seq 1 15); do
@@ -2235,6 +2240,9 @@ ws_func_tor_gate() {
       printf '%s\n' "${me}: Tor not confirmed yet (attempt ${attempt}); retrying"
       sleep 20
    done
+   if [ "${1:-}" = 'upgraded' ]; then
+      die "${FAIL_RC}" "Tor worked before the upgrade of the Workstation, but not after it and a reboot"
+   fi
    die "${SETUP_RC}" "Tor egress never confirmed from the WS user session (GW Tor did not bootstrap / provisioning gap) -- inconclusive, NOT a release FAIL"
 }
 
@@ -2291,7 +2299,7 @@ ws_func_reboot_sysmaint() {
       ws_disk="$(installed_disk_path "${ws}")" \
          || die "${FAIL_RC}" "${ws}: cannot resolve the system disk for offline SYSMAINT selection on reboot"
       select_installed_sysmaint_offline "${ws_disk}" "" vmdk
-      "${VBOXMANAGE}" startvm "${ws}" --type headless >/dev/null
+      vbox_startvm "${ws}" "${FAIL_RC}"
       wait_guestcontrol_ready sysmaint 300 \
          || die "${FAIL_RC}" "${ws}: guestcontrol not ready as sysmaint after reboot -- cannot run the sysmaint checks"
       wait_ready 300
@@ -2481,7 +2489,7 @@ ws_func_reboot_user() {
       clean_poweroff || true
       wait_vm_off "${ws}" 20 \
          || die "${FAIL_RC}" "${ws}: did not power off for the reboot after the upgrade"
-      "${VBOXMANAGE}" startvm "${ws}" --type headless >/dev/null
+      vbox_startvm "${ws}" "${FAIL_RC}"
    fi
    wait_guestcontrol_ready user 300 \
       || die "${FAIL_RC}" "${ws}: guestcontrol not ready after the upgrade and a reboot"
@@ -2880,7 +2888,7 @@ main_functional_cli() {
    if [ -n "${local_repo}" ]; then
       printf '%s\n' "${me}: [functional-cli] reboot the upgraded Workstation"
       ws_func_reboot_user
-      ws_func_tor_gate
+      ws_func_tor_gate upgraded
       ws_cli_console_systemcheck
    fi
    printf '%s\n' "${me}: [functional-cli] PASS -- Workstation passed the CLI release-check battery + console-login systemcheck"
