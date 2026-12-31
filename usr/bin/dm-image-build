@@ -747,7 +747,7 @@ main() {
    ## reprepro nests under pool/<component>/<p>/<pkg>/.
    if [ -n "${only_packages}" ]; then
       printf '%s\n' "${me}: resulting package(s) in the slot-local apt repo (newest first):"
-      local apt_pool="/srv/derivative-maker${effective_slot:+/${effective_slot}}/aptrepo_local/kicksecure/pool"
+      local apt_pool="${local_apt_repository_base:-/srv/derivative-maker${effective_slot:+/${effective_slot}}}/aptrepo_local/kicksecure/pool"
       if [ -d "${apt_pool}" ]; then
          find "${apt_pool}" -name '*.deb' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -20 | cut -d' ' -f2- || true
       else
