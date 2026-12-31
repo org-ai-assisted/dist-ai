@@ -86,6 +86,30 @@ class TestShownCommands(ConfigTestBase):
                 self.assertEqual('/usr/bin/' + command,
                                  self.action_command(action))
 
+    def test_anondate_actions_use_existing_options(self) -> None:
+        anondate = read(os.path.join(
+            os.environ.get('HELPER_SCRIPTS_PATH', '').strip() or '/',
+            'usr/sbin/anondate'))
+        existing = set(re.findall(r'^\s+(--[a-z-]+)\)$', anondate, re.MULTILINE))
+        used = set(re.findall(
+            r'--[a-z-]+',
+            '\n'.join(re.findall(
+                r'^Command=/usr/sbin/anondate (.*)$',
+                self.repo_file('usr/lib/privleap/conf.d/systemcheck.conf'),
+                re.MULTILINE))))
+        self.assertIn('--has-consensus', used)
+        self.assertLessEqual(used, existing)
+
+    def test_every_anondate_action_called_exists(self) -> None:
+        code = read(os.path.join(self.dir, 'check_anondate.bsh'))
+        called = set(re.findall(r'leaprun "?(anondate-[\w${}-]+)', code))
+        self.assertTrue(called)
+        for action in sorted(called):
+            for status in ('verified', 'unverified'):
+                name = action.replace('${tor_consensus_status}', status)
+                with self.subTest(action=name):
+                    self.action_command(name)
+
     def test_failed_unit_listings_are_plain(self) -> None:
         self.assertIn(
             '--plain',
