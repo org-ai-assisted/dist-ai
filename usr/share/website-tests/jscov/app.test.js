@@ -252,6 +252,7 @@ test("copy hint: closes on leave, scroll and resize, and stays after a copy unti
   assert.equal(tip.__popoverOpen, false, "closes on leave");
   for (const type of ["scroll", "resize"]) {
     fire("mouseenter");
+    assert.equal(tip.__popoverOpen, true, "opens again");
     w.dispatchEvent(new w.Event(type));
     assert.equal(tip.__popoverOpen, false, `closes on ${type}: the button moves away from it`);
   }
