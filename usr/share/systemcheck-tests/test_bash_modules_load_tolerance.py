@@ -68,7 +68,7 @@ def _tirdad_env(sb_rc, modules_load_failed, failed_modules, rejected_count,
     if ci is not None:
         env += (f'ci={shlex.quote(ci)}\n'
                 'systemcheck_ignore_failed_units_cli=""\n'
-                'systemcheck_journal_ignore_fixed_cli=""\n')
+                'systemcheck_journal_ignore_fixed_cli=()\n')
     env += (
         f'check_secure_boot_enabled() {{ return {sb_rc}; }}\n'
         'systemctl() { case "$1" in list-units) printf %s '
@@ -146,7 +146,7 @@ class TestCiToleranceInjection(SystemcheckTestBase):
             'systemcheck_modules_load_ci_tolerance; '
             'printf "IGN=[%s] JRN=[%s]\\n" '
             '"$systemcheck_ignore_failed_units_cli" '
-            '"$systemcheck_journal_ignore_fixed_cli"',
+            '"${systemcheck_journal_ignore_fixed_cli[*]}"',
             setup=_tirdad_env(sb_rc, modules_load_failed, failed_modules,
                               rejected_count, other_failed_unit, ci=ci),
         )

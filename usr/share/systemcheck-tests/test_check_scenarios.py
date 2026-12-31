@@ -306,6 +306,41 @@ class TestUnwantedPackagesScenarios(ScenarioTestBase):
         self.assertTrue(r.has_severity('warning'))
         self.assertIn('installed: <code>badpkg otherpkg</code>', r.joined())
 
+    ## Answers like dpkg-query: for a pattern, also packages that are not installed.
+    MATCH_STUB = ('dpkg-query() {\n'
+                  '  case "$*" in\n'
+                  '    *Package*" -- star* moon*")\n'
+                  '      printf "%s\\n" "install ok installed stardict"'
+                  ' "unknown ok not-installed starplugin"'
+                  ' "deinstall ok config-files moonold"'
+                  ' "install ok installed star-gtk" ;;\n'
+                  '    *Package*) printf "%s\\n" "UNEXPECTED: $*" >&2 ;;\n'
+                  '    *stardict) printf "%s\\n" "install ok installed" ;;\n'
+                  '  esac\n'
+                  '}')
+
+    def test_pattern_reports_installed_packages_once(self) -> None:
+        r = run_check_scenario(
+            self.check(self.FILE), 'check_unwanted_packages',
+            env_setup='systemcheck_unwanted_package="stardict"\n'
+                      'systemcheck_unwanted_package_match=" star* moon* "\n'
+                      'qubes_detected=false',
+            stubs=self.MATCH_STUB)
+        self.assertCleanRun(r)
+        self.assertNotIn('UNEXPECTED', r.stderr)
+        self.assertIn('installed: <code>stardict star-gtk</code>', r.joined())
+        self.assertEqual(r.exit_code, '1')
+
+    def test_no_pattern_does_not_query_all_packages(self) -> None:
+        r = run_check_scenario(
+            self.check(self.FILE), 'check_unwanted_packages',
+            env_setup='systemcheck_unwanted_package=""\n'
+                      'systemcheck_unwanted_package_match=""\nverbose=1',
+            stubs='dpkg-query() { echo "install ok installed bash"; }')
+        self.assertCleanRun(r)
+        self.assertFalse(r.has_severity('warning'))
+        self.assertEqual(r.exit_code, '0')
+
 
 class TestTempdirScenarios(ScenarioTestBase):
     FILE = 'check_tempdir.bsh'
@@ -360,6 +395,30 @@ class TestTempdirScenarios(ScenarioTestBase):
         ## Only the variable NAME is reported, never its (user-controlled) value.
         self.assertIn('but should be: TEMPDIR', r.joined())
         self.assertNotIn('/tmp/elsewhere', r.joined())  # nosec B108
+        self.assertEqual(r.exit_code, '1')
+
+    def test_wrong_variable_and_unsafe_directory_are_both_reported(self) -> None:
+        env = self.GOOD_ENV.replace('TEMPDIR=/tmp/user/1000',
+                                    'TEMPDIR=/tmp/elsewhere')
+        r = run_check_scenario(
+            self.check(self.FILE), 'check_tempdir', env_setup=env,
+            stubs=self.ID + self.TEST_OK
+            + self.STAT_OK.replace('root\\t0\\troot\\t0\\t711',
+                                   'user\\t1000\\tuser\\t1000\\t711'))
+        self.assertCleanRun(r)
+        self.assertIn('but should be: TEMPDIR', r.joined())
+        self.assertIn('base directory', r.joined())
+        self.assertEqual(r.exit_code, '1')
+
+    def test_wrong_variable_alone_does_not_also_report_ok(self) -> None:
+        env = self.GOOD_ENV.replace('TEMPDIR=/tmp/user/1000',
+                                    'TEMPDIR=/tmp/elsewhere')
+        r = run_check_scenario(self.check(self.FILE), 'check_tempdir',
+                               env_setup=env,
+                               stubs=self.ID + self.STAT_OK + self.TEST_OK)
+        self.assertCleanRun(r)
+        self.assertIn('but should be: TEMPDIR', r.joined())
+        self.assertFalse(r.has_severity('info'))
         self.assertEqual(r.exit_code, '1')
 
     def test_variable_unset_warns_and_fails(self) -> None:

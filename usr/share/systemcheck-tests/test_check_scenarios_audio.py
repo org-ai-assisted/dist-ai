@@ -8,10 +8,11 @@
 """
 Scenario tests for the systemcheck audio self-test: check_audio.
 
-check_audio is a verbose-only diagnostic that plays a short sound via pw-play
-(PipeWire) so the user can confirm audio output works. Its branches:
+check_audio plays a short sound via pw-play (PipeWire) so the user can confirm
+audio output works. Its branches:
 
-  * verbose < 1                 -> silent, no emission (never plays a sound);
+  * no --test-audio             -> never plays a sound, which could reveal the user
+                                   to people nearby; "Skipped" only if verbose;
   * pw-play absent              -> info "Skipped" (the non-gui / cli / server
                                    variants have no pw-play -- not a failure);
   * pw-play present, file absent-> info "Skipped" (defensive: sound-theme-
@@ -40,18 +41,30 @@ PATH_WITHOUT_PW_PLAY = 'PATH="$(mktemp --directory)"'
 
 
 class TestAudioScenarios(ScenarioTestBase):
-    def test_not_verbose_is_silent(self) -> None:
-        ## verbose 0 -> early return, nothing emitted, no sound.
+    def test_not_requested_is_silent(self) -> None:
         r = run_check_scenario(self.check(FILE), 'check_audio',
-                               env_setup='verbose=0')
+                               env_setup='verbose=0\ntest_audio=false')
         self.assertCleanRun(r)
         self.assertEqual(r.records, [])
+        self.assertEqual(r.exit_code, '0')
+
+    def test_verbose_alone_plays_no_sound(self) -> None:
+        r = run_check_scenario(
+            self.check(FILE), 'check_audio',
+            env_setup='verbose=1\ntest_audio=false',
+            stubs='has() { return 0; }\n'
+                  'timeout() { echo "PLAYED"; }\n'
+                  'pw-play() { echo "PLAYED"; }')
+        self.assertCleanRun(r)
+        self.assertNotIn('PLAYED', r.stdout)
+        self.assertIn('not using <code>--test-audio</code>', r.joined())
         self.assertEqual(r.exit_code, '0')
 
     def test_pw_play_absent_info_skip(self) -> None:
         ## pw-play not on PATH -> info skip, no warning, EXIT_CODE stays 0.
         r = run_check_scenario(self.check(FILE), 'check_audio',
-                               env_setup='verbose=1\n' + PATH_WITHOUT_PW_PLAY)
+                               env_setup='verbose=1\ntest_audio=true\n'
+                               + PATH_WITHOUT_PW_PLAY)
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('info'))
         self.assertFalse(r.has_severity('warning'))
@@ -66,7 +79,7 @@ class TestAudioScenarios(ScenarioTestBase):
         ## pw-play kept OFF PATH so this stays in the non-bwrap suite and old code would
         ## still take a (different) info branch rather than erroring -- a clean canary.
         r = run_check_scenario(self.check(FILE), 'check_audio',
-                               env_setup='verbose=1\nci=true\n'
+                               env_setup='verbose=1\ntest_audio=true\nci=true\n'
                                + PATH_WITHOUT_PW_PLAY)
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('info'))

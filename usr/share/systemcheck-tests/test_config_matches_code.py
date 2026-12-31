@@ -1,0 +1,144 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""
+Static checks that systemcheck's configuration files agree with its code:
+
+  * a command shown to the user is the command that the privleap action runs;
+  * both listings of failed units pass --plain, so that the unit name is the
+    first field, which --ignore-failed-unit compares;
+  * sudoers contains only the rules that something uses;
+  * the AppArmor profile allows the files that the checks read;
+  * the journal ignore list hides only the known messages.
+"""
+
+import os
+import re
+import unittest
+
+from systemcheck_testlib import (
+    SystemcheckTestBase,
+    read,
+    run_sourced,
+)
+
+## Every rule in etc/sudoers.d/systemcheck needs an entry here that names its
+## caller.
+SUDO_RULES = {
+    ## helper-scripts: usr/bin/onion-time-pre-script, without privleap
+    'user ALL=(sdwdate) NOPASSWD: '
+    '/usr/libexec/helper-scripts/onion-time-pre-script',
+    ## helper-scripts: usr/libexec/helper-scripts/pkg_manager_running_check,
+    ## without privleap
+    'user ALL=NOPASSWD: '
+    '/usr/bin/fuser /var/lib/dpkg/lock /var/cache/apt/archives/lock',
+    ## privleap action check-sudo-user
+    'user ALL=(root) NOPASSWD: /usr/bin/test -x /usr/bin/test',
+    ## privleap action check-sudo-sysmaint (user-sysmaint-split)
+    'sysmaint ALL=(root) NOPASSWD: /usr/bin/test -x /usr/bin/test',
+}
+
+## Actions of other packages, which run a wrapper script instead of the command.
+FOREIGN_ACTIONS = {'system-ready-check'}
+
+
+class ConfigTestBase(SystemcheckTestBase):
+    def repo_file(self, path: str) -> str:
+        return read(os.path.join(self.dir, '..', '..', '..', path))
+
+    def action_command(self, action: str) -> str:
+        match = re.search(
+            r'^\[action:' + re.escape(action) + r'\]\nCommand=(.*)$',
+            self.repo_file('usr/lib/privleap/conf.d/systemcheck.conf'),
+            re.MULTILINE)
+        self.assertIsNotNone(match, f'privleap action {action!r} not found')
+        assert match is not None
+        return match.group(1)
+
+
+class TestShownCommands(ConfigTestBase):
+    def test_shown_command_is_the_command_of_the_action(self) -> None:
+        shown = []
+        for path in self.files:
+            shown += re.findall(
+                r'leaprun_cmd_describe "([^"$]+)" "([^"]+)"', read(path))
+        checked = [(c, a) for c, a in shown if a not in FOREIGN_ACTIONS]
+        self.assertTrue(checked, 'no leaprun_cmd_describe call found')
+        for command, action in checked:
+            with self.subTest(action=action):
+                self.assertEqual('/usr/bin/' + command,
+                                 self.action_command(action))
+
+    def test_failed_unit_listings_are_plain(self) -> None:
+        self.assertIn(' --plain ',
+                      self.action_command('read-systemctl-logs-failed-units'))
+        user_command = re.search(
+            r'machine_command_machine="(systemctl --user [^"]*)"',
+            read(os.path.join(self.dir, 'check_services.bsh')))
+        self.assertIsNotNone(user_command)
+        assert user_command is not None
+        self.assertIn(' --plain ', user_command.group(1))
+
+
+class TestSudoers(ConfigTestBase):
+    def test_only_rules_with_a_caller(self) -> None:
+        rules = {line.strip()
+                 for line in self.repo_file('etc/sudoers.d/systemcheck').splitlines()
+                 if line.strip() and not line.startswith('#')}
+        self.assertEqual(SUDO_RULES, rules)
+
+
+class TestAppArmor(ConfigTestBase):
+    def test_files_read_by_checks_are_allowed(self) -> None:
+        profile = self.repo_file('etc/apparmor.d/usr.bin.systemcheck')
+        forwarding = read(
+            os.path.join(self.dir, 'check_ip_forwarding_disabled.bsh'))
+        paths = set(re.findall(r'/proc/sys/net/[\w/]+', forwarding))
+        self.assertEqual(2, len(paths), paths)
+        sounds = re.findall(
+            r'audio_file="([^"]+)"',
+            read(os.path.join(self.dir, 'check_audio.bsh')))
+        self.assertEqual(1, len(sounds), sounds)
+        for path in [*paths, *sounds]:
+            with self.subTest(path=path):
+                self.assertIn(
+                    f"\n  {path.replace('/proc/', '@{PROC}/', 1)} r,\n", profile)
+
+
+class TestJournalIgnoreList(ConfigTestBase):
+    """Reads the real configuration and compares it as log-checker does:
+    fixed strings, ignoring upper and lower case."""
+
+    def _ignored(self, line: str) -> bool:
+        conf = os.path.join(self.dir, '..', '..', '..',
+                            'etc/systemcheck.d/30_default.conf')
+        patterns = run_sourced(
+            [conf], 'printf "%s\\n" "${journal_ignore_fixed_list[@]}"')
+        self.assertTrue(patterns)
+        return any(p.lower() in line.lower() for p in patterns.splitlines())
+
+    def test_known_messages_are_ignored(self) -> None:
+        for line in (
+                'tinyproxy[1]: WARNING: obsolete config item on line 12',
+                'qubes-gui[1]: ERROR reading WM_HINTS',
+                'qubes-gui[1]: error reading WM_NORMAL_HINTS',
+                'qubes-gui[1]: WARNING handle_focus: FocusOut: Window 0x1',
+                'qubes-gui[1]: Failed to get window dump for window 0x1'):
+            with self.subTest(line=line):
+                self.assertTrue(self._ignored(line))
+
+    def test_similar_messages_are_reported(self) -> None:
+        for line in (
+                'example[1]: error: obsolete config item',
+                'example[1]: error: invalid WM_HINTS',
+                'example[1]: error: Failed to connect to bus: No such file'):
+            with self.subTest(line=line):
+                self.assertFalse(self._ignored(line))
+
+
+if __name__ == '__main__':
+    unittest.main()

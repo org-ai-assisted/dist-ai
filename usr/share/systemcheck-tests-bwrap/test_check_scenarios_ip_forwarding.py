@@ -1,0 +1,75 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""
+Isolated scenario tests for check_ip_forwarding_disabled, which runs on
+Whonix-Gateway only. The values are supplied by a 'cat' stub that answers only
+for the paths the kernel really has, so a check of a wrong path is not hidden.
+"""
+
+import os
+import unittest
+
+from systemcheck_testlib import (
+    ScenarioTestBase,
+    run_check_scenario_isolated,
+)
+
+FILE = 'check_ip_forwarding_disabled.bsh'
+IPV4 = '/proc/sys/net/ipv4/ip_forward'
+IPV6 = '/proc/sys/net/ipv6/conf/all/forwarding'
+
+
+class TestIpForwarding(ScenarioTestBase):
+    def _run(self, ipv4: str, ipv6: str, ipv6_exists: bool = True):
+        ## '[' is a builtin: a function of that name shadows it, so that the
+        ## result does not depend on the IPv6 support of the test machine.
+        ipv6_rc = 0 if ipv6_exists else 1
+        return run_check_scenario_isolated(
+            self.check(FILE), 'check_ip_forwarding_disabled',
+            env_setup='verbose=1\nNO_EXIT_ON_IP_FORWARDING_DETECTION=0',
+            stubs=(f'cat() {{ case "$1" in {IPV4}) echo {ipv4} ;; '
+                   f'{IPV6}) echo {ipv6} ;; *) command cat "$@" ;; esac; }}\n'
+                   f'[() {{ local a=("$@"); if builtin [ "${{a[-2]}}" = "{IPV6}" ] '
+                   '&& builtin [ "${a[-3]}" = "-f" ]; then '
+                   f'if builtin [ "${{a[0]}}" = "!" ]; then return {1 - ipv6_rc}; fi; '
+                   f'return {ipv6_rc}; fi; builtin [ "$@"; }}\n'
+                   'cleanup() { printf "CLEANUP %s\\n" "$1"; }'),
+            place=[('/usr/share/anon-gw-base-files/gateway', '', False)])
+
+    def test_both_disabled_is_ok(self) -> None:
+        r = self._run('0', '0')
+        self.assertCleanRun(r)
+        self.assertIn(f'{IPV4} is 0', r.joined())
+        self.assertIn(f'{IPV6} is 0', r.joined())
+        self.assertFalse(r.has_severity('error'))
+        self.assertEqual(r.exit_code, '0')
+
+    def test_either_enabled_aborts(self) -> None:
+        for ipv4, ipv6 in (('1', '0'), ('0', '1')):
+            with self.subTest(ipv4=ipv4, ipv6=ipv6):
+                r = self._run(ipv4, ipv6)
+                self.assertCleanRun(r)
+                self.assertTrue(r.has_severity('error'))
+                self.assertIn('CLEANUP 1', r.stdout)
+                self.assertEqual(r.exit_code, '1')
+
+    def test_kernel_without_ipv6_is_ok(self) -> None:
+        r = self._run('0', '0', ipv6_exists=False)
+        self.assertCleanRun(r)
+        self.assertIn('IPv6 is disabled', r.joined())
+        self.assertFalse(r.has_severity('error'))
+        self.assertEqual(r.exit_code, '0')
+
+    def test_paths_exist_on_a_real_kernel(self) -> None:
+        self.assertTrue(os.path.isfile(IPV4))
+        if os.path.isdir('/proc/sys/net/ipv6'):
+            self.assertTrue(os.path.isfile(IPV6))
+
+
+if __name__ == '__main__':
+    unittest.main()

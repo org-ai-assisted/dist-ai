@@ -110,6 +110,27 @@ class ParseCmdValueOptionHang(SystemcheckTestBase):
         self.assertIn('RET:EXIT_CODE=', out, out)
         self.assertNotIn('RET:EXIT_CODE=1', out, out)
 
+    def test_ignore_patterns_are_collected_as_a_list(self) -> None:
+        ## An empty pattern would hide every journal line.
+        for kind in ('fixed', 'match'):
+            with self.subTest(kind=kind):
+                opt = f'--journal-ignore-{kind}'
+                out = run_sourced(
+                    _parse_cmd_source(),
+                    f"parse_cmd_options {opt} 'a b' {opt} '' {opt} -c; "
+                    f'printf "[%s]" "${{systemcheck_journal_ignore_{kind}_cli[@]}}"',
+                    setup=_SETUP)
+                self.assertEqual('[a b][-c]', out)
+
+    def test_audio_is_tested_only_on_request(self) -> None:
+        for args, expected in (('--verbose', 'unset'), ('--test-audio', 'true')):
+            with self.subTest(args=args):
+                out = run_sourced(
+                    _parse_cmd_source(),
+                    f'parse_cmd_options {args}; printf "%s" "${{test_audio:-unset}}"',
+                    setup=_SETUP)
+                self.assertEqual(expected, out)
+
 
 if __name__ == '__main__':
     unittest.main()

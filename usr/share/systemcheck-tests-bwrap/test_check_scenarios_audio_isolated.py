@@ -8,8 +8,8 @@
 """
 Isolated scenario tests for the systemcheck audio self-test: check_audio.
 
-check_audio is a verbose-only diagnostic that plays a short sound via pw-play
-(PipeWire) so the user can confirm audio output works. Branches covered here:
+With --test-audio, check_audio plays a short sound via pw-play (PipeWire) so the
+user can confirm audio output works. Branches covered here:
 
   * pw-play present, file absent-> info "Skipped" (defensive: sound-theme-
                                    freedesktop is a Depends, so normally present);
@@ -19,7 +19,7 @@ check_audio is a verbose-only diagnostic that plays a short sound via pw-play
 
 The test sound file lives at a hardcoded absolute path, so these run inside a
 bubblewrap mount namespace that materializes it (and a fake pw-play the real
-`timeout` can exec). The verbose-gate and pw-play-absent branches:
+`timeout` can exec). The --test-audio gate and pw-play-absent branches:
 systemcheck-tests
 test_check_scenarios_audio.py.
 """
@@ -32,12 +32,13 @@ from systemcheck_testlib import (
 )
 
 FILE = 'check_audio.bsh'
-AUDIO = '/usr/share/sounds/freedesktop/stereo/audio-test-signal.oga'
+AUDIO = '/usr/share/sounds/freedesktop/stereo/complete.oga'
 
 ## An isolated-run PATH with /usr/local/bin first, where the fake pw-play is
 ## placed, so both `command -v pw-play` and the real `timeout` resolve the stub
 ## ahead of any host pw-play.
-ISOLATED_ENV = 'verbose=1\nPATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"'
+ISOLATED_ENV = ('verbose=1\ntest_audio=true\n'
+                'PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"')
 
 
 def _fake_pw_play(exit_code: int):

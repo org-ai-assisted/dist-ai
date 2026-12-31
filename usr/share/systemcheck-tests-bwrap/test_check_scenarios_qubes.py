@@ -83,6 +83,22 @@ class TestQubesNetworkInterfaceIsolatedScenarios(ScenarioTestBase):
         self.assertIn('invalid data', r.joined())
         self.assertEqual(r.exit_code, '1')
 
+    def test_no_netvm_is_not_reported_as_invalid_data(self) -> None:
+        ## Without a netvm, /qubes-ip does not exist: qubesdb-read prints an error
+        ## and exits 2.
+        r = run_check_scenario_isolated(
+            self.check(self.FILE), 'check_qubes_network_interface',
+            env_setup=('verbose=1\nvm_lower_case_short=workstation\n'
+                       'GATEWAY_IP=qubesdb_read_failed\n'
+                       'qubes_name_of_vm=anon-whonix\nqubes_vm_type=AppVM'),
+            stubs=('qubesdb-read() { echo "Failed to read /qubes-ip"; return 2; }\n'
+                   'cleanup() { :; }'),
+            hide_dirs=self.HIDE)
+        self.assertCleanRun(r)
+        self.assertNotIn('invalid data', r.joined())
+        self.assertIn('netvm', r.joined())
+        self.assertEqual(r.exit_code, '1')
+
     def test_netvm_not_set_warns(self) -> None:
         ## Valid IPv4 passes the format check, but GATEWAY_IP is the
         ## qubesdb_read_failed sentinel -> networking-misconfiguration warning
@@ -159,15 +175,15 @@ class TestQubesVmTypeIsolatedScenarios(ScenarioTestBase):
         self.assertFalse(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '0')
 
-    def test_gateway_wrong_type_warns(self) -> None:
+    def test_gateway_wrong_type_errors(self) -> None:
         ## Gateway but none of the netvm/proxyvm/templatevm markers present ->
-        ## warning; the branch calls cleanup "1", stubbed here.
+        ## error; the branch calls cleanup "1", stubbed here.
         r = run_check_scenario_isolated(
             self.check(self.FILE), 'check_qubes_vm_type',
             env_setup='verbose=1\nvm_lower_case_short=gateway\nqubes_vm_type=AppVM',
             stubs='cleanup() { :; }', hide_dirs=self.HIDE)
         self.assertCleanRun(r)
-        self.assertTrue(r.has_severity('warning'))
+        self.assertTrue(r.has_severity('error'))
         self.assertIn('NetVM, ProxyVM or TemplateVM is expected', r.joined())
         self.assertEqual(r.exit_code, '1')
 
@@ -184,16 +200,16 @@ class TestQubesVmTypeIsolatedScenarios(ScenarioTestBase):
         self.assertIn('qubes_vm_type is', r.joined())
         self.assertEqual(r.exit_code, '0')
 
-    def test_workstation_wrong_type_warns(self) -> None:
+    def test_workstation_wrong_type_errors(self) -> None:
         ## Workstation but neither appvm nor templatevm marker present ->
-        ## warning; cleanup "1" stubbed.
+        ## error; cleanup "1" stubbed.
         r = run_check_scenario_isolated(
             self.check(self.FILE), 'check_qubes_vm_type',
             env_setup=('verbose=1\nvm_lower_case_short=workstation\n'
                        'qubes_vm_type=NetVM'),
             stubs='cleanup() { :; }', hide_dirs=self.HIDE)
         self.assertCleanRun(r)
-        self.assertTrue(r.has_severity('warning'))
+        self.assertTrue(r.has_severity('error'))
         self.assertIn('AppVM or TemplateVM is expected', r.joined())
         self.assertEqual(r.exit_code, '1')
 
@@ -206,6 +222,39 @@ class TestQubesVmTypeIsolatedScenarios(ScenarioTestBase):
             hide_dirs=self.HIDE)
         self.assertCleanRun(r)
         self.assertEqual(r.records, [])
+        self.assertEqual(r.exit_code, '0')
+
+
+class TestQubesPersistentMountsIsolatedScenarios(ScenarioTestBase):
+    FILE = 'check_qubes.bsh'
+
+    def _run(self, mounted: str):
+        return run_check_scenario_isolated(
+            self.check(self.FILE), 'check_qubes_persistent_mounts',
+            env_setup='verbose=1\nqubes_vm_type=AppVM',
+            ## '[' is a builtin: a function of that name shadows it, so that the
+            ## result does not depend on a /rw directory of the test machine.
+            stubs=('findmnt() { case "$*" in '
+                   f'*" {mounted}") echo "/dev/xvdb[/bind-dirs{mounted}]" ;; '
+                   '*) echo "/dev/xvda3" ;; esac; }\n'
+                   '[() { case "$1 $2" in "-d /rw//bind-dirs"*) return 0 ;; '
+                   '"-d /rw/"*) return 1 ;; *) builtin [ "$@" ;; esac; }'),
+            place=[('/run/qubes/persistent-rw-only', '', False)])
+
+    def test_each_directory_is_reported(self) -> None:
+        for path in ('/etc', '/opt', '/usr', '/var'):
+            with self.subTest(path=path):
+                r = self._run(path)
+                self.assertCleanRun(r)
+                self.assertIn(f'Directory <code>{path}</code> should be ephemeral',
+                              r.joined())
+                self.assertEqual(r.exit_code, '1')
+
+    def test_other_mount_is_silent(self) -> None:
+        r = self._run('/home')
+        self.assertCleanRun(r)
+        self.assertEqual(r.records, [])
+        self.assertEqual(r.stderr, '')
         self.assertEqual(r.exit_code, '0')
 
 

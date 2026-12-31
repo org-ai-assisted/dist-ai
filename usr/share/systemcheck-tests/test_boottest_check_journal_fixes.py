@@ -88,6 +88,15 @@ class TestCheckServicesIgnoreFailedUnit(ScenarioTestBase):
         ## warning fires.
         self.assertIn('units failed to load', r.joined())
 
+    def test_name_in_description_or_longer_name_still_fails(self) -> None:
+        for unit in ('b.service loaded failed failed Helper for a.service',
+                     'extra-a.service loaded failed failed Extra'):
+            with self.subTest(unit=unit):
+                r = self._run([unit, 'a.service loaded failed failed A'],
+                              'a.service')
+                self.assertIn('units failed to load', r.joined())
+                self.assertEqual(r.exit_code, '1')
+
     def test_no_ignore_list_reports_failure(self) -> None:
         r = self._run(
             ['systemd-modules-load.service loaded failed failed Load Kernel Modules'],
@@ -212,13 +221,12 @@ class TestJournalIgnoreCliEndAnchored(SystemcheckTestBase):
     the render tags before grep and re-adds them after. Drives the REAL function
     with the REAL br_add."""
 
-    def _filter(self, lines: list, match_pattern: str) -> str:
+    def _filter(self, lines: list, pattern: str, kind: str = 'match') -> str:
         sources = fragment_sources(os.path.join(self.dir, SERVICES)) \
             + [strings_bsh()]
         raw = ''.join(f'{line}\n' for line in lines)
         setup = (
-            'systemcheck_journal_ignore_match_cli='
-            f'{shlex.quote(match_pattern)}\n'
+            f'systemcheck_journal_ignore_{kind}_cli=( {shlex.quote(pattern)} )\n'
             f"input=\"$(printf '%s' {shlex.quote(raw)} | br_add)\"\n"
         )
         return run_sourced(sources, 'apply_journal_ignore_cli "${input}"', setup)
@@ -234,6 +242,19 @@ class TestJournalIgnoreCliEndAnchored(SystemcheckTestBase):
                          'end-anchored ignore must drop the matching first line')
         self.assertIn('error: beta', out,
                       'the non-matching line must be kept')
+
+    def test_case_must_match(self) -> None:
+        for kind in ('fixed', 'match'):
+            with self.subTest(kind=kind):
+                out = self._filter(['Error: alpha', 'error: alpha'],
+                                   'error: alpha', kind)
+                self.assertEqual('Error: alpha', out.replace('<br>', ''))
+
+    def test_pattern_starting_with_dash(self) -> None:
+        for kind in ('fixed', 'match'):
+            with self.subTest(kind=kind):
+                out = self._filter(['error -x', 'error -y'], '-x', kind)
+                self.assertEqual('error -y', out.replace('<br>', ''))
 
 
 class TestLogCheckerCriticalKernelStream(SystemcheckTestBase):
