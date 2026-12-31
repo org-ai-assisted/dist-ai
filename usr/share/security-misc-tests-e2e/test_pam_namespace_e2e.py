@@ -215,8 +215,8 @@ class PamNamespaceE2E(unittest.TestCase):
         user = USERS[0]
         with open(ELEV_SUDOERS, 'w', encoding='utf-8') as handle:
             handle.write('%s ALL=(root) NOPASSWD: ALL\n' % user)
-        ## sudoers.d requires 0440; a looser mode makes sudo ignore the file.
-        os.chmod(ELEV_SUDOERS, 0o440)
+        ## sudo ignores the file if others can write to it.
+        os.chmod(ELEV_SUDOERS, 0o400)
         try:
             ## The user writes a sentinel into its OWN polyinstantiated /tmp.
             wrote = login_sh(
@@ -273,7 +273,7 @@ class PamNamespaceE2E(unittest.TestCase):
         target = '/etc/zzz-sm-ns-e2e-sudoedit'
         with open(ELEV_SUDOERS, 'w', encoding='utf-8') as handle:
             handle.write('%s ALL=(root) NOPASSWD: sudoedit %s\n' % (user, target))
-        os.chmod(ELEV_SUDOERS, 0o440)
+        os.chmod(ELEV_SUDOERS, 0o400)
         try:
             with open(target, 'w', encoding='utf-8') as handle:
                 handle.write('before\n')
