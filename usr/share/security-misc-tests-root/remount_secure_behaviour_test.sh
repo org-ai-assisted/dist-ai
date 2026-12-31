@@ -41,9 +41,14 @@ if [ ! -d /rw ]; then
   created_rw='true'
 fi
 
+## With mount(2), 'mount' adds options such as noexec only after the new mount was
+## also copied to /home. The newer mount API sets them before.
 rc=0
-for level in 1 2 3; do
-  unshare --mount --propagation private -- \
-    /usr/bin/python3 -Bsu "${test_dir}/remount_secure_behaviour.py" "${script}" "${level}" || rc=1
+for force_mount2 in never always; do
+  for level in 1 2 3; do
+    printf '%s\n' "INFO: level ${level}, LIBMOUNT_FORCE_MOUNT2=${force_mount2}"
+    LIBMOUNT_FORCE_MOUNT2="${force_mount2}" unshare --mount --propagation private -- \
+      /usr/bin/python3 -Bsu "${test_dir}/remount_secure_behaviour.py" "${script}" "${level}" || rc=1
+  done
 done
 exit "${rc}"

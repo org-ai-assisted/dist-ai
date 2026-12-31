@@ -137,7 +137,7 @@ def plant_and_use(folder, uid):
             ## The account can enter, but not replace what root wrote.
             os.fchown(handle, 0, uid)
             # codeql[py/overly-permissive-file]
-            os.fchmod(handle, 0o750)
+            os.fchmod(handle, 0o750)  # nosec B103
 
             def use(*argv):
                 try:
