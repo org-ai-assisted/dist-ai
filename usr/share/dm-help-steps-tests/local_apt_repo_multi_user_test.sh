@@ -107,6 +107,15 @@ check "_apt can read a repo made with a umask of 027" as_user _apt cat -- "${rep
 as_user games ln --symbolic -- /srv/secret "${parent}/games/aptrepo_local/whonix"
 ( local_apt_repo_store_make_readable "${parent}/games/aptrepo_local/whonix" ) 2>/dev/null || true
 check "a symlink in a store cannot open a folder of root" test "$(stat --format=%a -- /srv/secret)" = "700"
+mkdir --mode=0700 -- /srv/secret/kicksecure /srv/secret/aptrepo_local /srv/secret/aptrepo_local/kicksecure
+as_user daemon ln --symbolic -- /srv/secret "${parent}/daemon/slot/aptrepo_local"
+( local_apt_repo_store_make_readable "${parent}/daemon/slot/aptrepo_local/kicksecure" ) 2>/dev/null || true
+check "aptrepo_local as a symlink cannot open a folder of root" \
+  test "$(stat --format=%a -- /srv/secret /srv/secret/kicksecure | sort --unique)" = "700"
+as_user daemon ln --symbolic -- /srv/secret "${parent}/daemon/link"
+( local_apt_repo_store_make_readable "${parent}/daemon/link/aptrepo_local/kicksecure" ) 2>/dev/null || true
+check "a store as a symlink cannot open a folder of root" \
+  test "$(stat --format=%a -- /srv/secret/aptrepo_local /srv/secret/aptrepo_local/kicksecure | sort --unique)" = "700"
 # shellcheck disable=SC2016  ## literal source text
 check "create-local-apt-repo opens the repo with this function" grep --quiet --fixed-strings \
   'local_apt_repo_store_make_readable "${dist_apt_repository_folder}"' "${dm_checkout}/help-steps/create-local-apt-repo"
