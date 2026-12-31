@@ -102,15 +102,15 @@ class TestQubesNetworkInterfaceIsolatedScenarios(ScenarioTestBase):
     def test_unexpected_read_result_is_not_a_missing_netvm(self) -> None:
         ## In sys-net, a missing netvm is fine. Any other failure is not, and
         ## neither is a successful read that returns the error text.
-        for output, status in (('permission denied', 7),
-                               ('Failed to read /qubes-ip', 0)):
-            with self.subTest(output=output):
+        for status in (0, 1):
+            with self.subTest(status=status):
                 r = run_check_scenario_isolated(
                     self.check(self.FILE), 'check_qubes_network_interface',
                     env_setup=('verbose=1\nvm_lower_case_short=machine\n'
                                'GATEWAY_IP=qubesdb_read_failed\n'
                                'qubes_vm_type=NetVM'),
-                    stubs=f'qubesdb-read() {{ echo "{output}"; return {status}; }}',
+                    stubs=('qubesdb-read() { echo "Failed to read /qubes-ip"; '
+                           f'return {status}; }}'),
                     place=[('/run/qubes/this-is-netvm', '', False)])
                 self.assertCleanRun(r)
                 self.assertTrue(r.has_severity('error'))

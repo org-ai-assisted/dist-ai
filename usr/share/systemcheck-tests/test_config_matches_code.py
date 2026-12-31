@@ -66,7 +66,7 @@ class TestManPage(ConfigTestBase):
     def test_installed_man_page_has_every_option(self) -> None:
         source = self.repo_file('man/systemcheck.1.ronn')
         installed = self.repo_file(
-            'auto-generated-man-pages/systemcheck.1').replace('\\', '')
+            'auto-generated-man-pages/systemcheck.1').replace('\\-', '-')
         options = set(re.findall(r'--[a-z][a-z-]+', source))
         self.assertIn('--test-audio', options)
         self.assertLessEqual(
@@ -132,13 +132,14 @@ class TestJournalIgnoreList(ConfigTestBase):
     def _ignored(self, line: str) -> bool:
         conf = os.path.join(self.dir, '..', '..', '..',
                             'etc/systemcheck.d/30_default.conf')
+        ## grep exits 1 if it keeps no line. Anything above is an error.
         kept = run_sourced(
             [conf],
             'printf "%s\\n" "${line}" '
             '| { grep --invert-match --fixed-strings --ignore-case '
-            '"${journal_ignore_fixed_list[@]/#/--regexp=}" || true; } '
+            '"${journal_ignore_fixed_list[@]/#/--regexp=}" || [ "$?" = "1" ]; } '
             '| { grep --invert-match --extended-regexp --ignore-case '
-            '"${journal_ignore_patterns_list[@]/#/--regexp=}" || true; }',
+            '"${journal_ignore_patterns_list[@]/#/--regexp=}" || [ "$?" = "1" ]; }',
             setup=f'line={shlex.quote(line)}')
         return kept == ''
 
