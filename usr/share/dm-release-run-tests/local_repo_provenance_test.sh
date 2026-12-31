@@ -446,6 +446,34 @@ check "single-read: provenance lists the kicksecure version from that one read" 
 check "single-read: provenance lists the whonix version from that one read" \
    "$(grep --quiet --fixed-strings -- 'whonix-gw-network-conf=3:18.2-1' <<< "${sr_json}" && printf '%s' true || printf '%s' false)"
 
+## --- the folder of the repo is mandatory: this runs as root, often without SUDO_USER, and would
+## otherwise take the empty folder of root ---
+base_rc=0
+base_err="$("${subject}" whonix cli --source official --lane inst --version 18.2.4.3 --dry-run --local-repo whonix </dev/null 2>&1)" || base_rc=$?
+check "--local-repo without --local-repo-base stops with SETUP_RC" \
+   "$([ "${base_rc}" = '2' ] && printf '%s' true || printf '%s' false)" "${base_rc}"
+check "the error names --local-repo-base" \
+   "$(grep --quiet --fixed-strings -- '--local-repo needs --local-repo-base' <<< "${base_err}" && printf '%s' true || printf '%s' false)" "${base_err}"
+## The export must reach the repo-path lookups.
+cat > "${work}/print-base" <<'EOF'
+#!/bin/bash
+printf '%s\n' "${LOCAL_APT_REPOSITORY_BASE:-unset}" >> "${PRINT_BASE_OUT}"
+EOF
+chmod +x -- "${work}/print-base"
+(
+   # shellcheck disable=SC2317  ## called by main
+   rt_resolve_origin() {
+      "${DM_SHARED_APT_REPO}"
+      return 1
+   }
+   export PRINT_BASE_OUT="${work}/print-base.out"
+   DM_SHARED_APT_REPO="${work}/print-base"
+   main whonix cli --source official --lane inst --version 18.2.4.3 --dry-run \
+      --local-repo whonix --local-repo-base /srv/derivative-maker/alice/s1
+) >/dev/null 2>&1 || true
+check "--local-repo-base reaches dm-shared-apt-repo" \
+   "$(grep --quiet --line-regexp --fixed-strings '/srv/derivative-maker/alice/s1' "${work}/print-base.out" && printf '%s' true || printf '%s' false)"
+
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
 exit 0

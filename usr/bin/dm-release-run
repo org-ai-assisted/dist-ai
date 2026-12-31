@@ -247,6 +247,9 @@ coreboot_rom=""
 ## of the published repos, so the build->test loop actually tests THIS build. Empty = published
 ## repos (byte-unchanged). Validated in main (rejected outside the whonix cli inst lane).
 local_repo=""
+## --local-repo-base DIR, required with --local-repo: the store of the user who built the repo.
+## This runs as root, often without SUDO_USER (server-exec), so it cannot find that user itself.
+local_repo_base=""
 ## origin recorded in the result.json: downloaded (official release) or built (--iso).
 rt_origin="downloaded"
 
@@ -319,7 +322,8 @@ print_usage() {
   ${me} GUEST INTERFACE --source official|built [--lane inst|leak]
         [--channel stable|developers] [--version VER] [--firmware bios|efi|efi-secureboot]
         [--iso PATH] [--ova PATH] [--checks] [--dry-run]
-        [--coreboot-rom PATH] [--local-repo kicksecure|whonix] [--provision]
+        [--coreboot-rom PATH] [--provision]
+        [--local-repo kicksecure|whonix --local-repo-base DIR]
         [--target virtualbox|kvm]
 
   GUEST      kicksecure | whonix
@@ -355,6 +359,8 @@ check 3 (upgrade-nonroot) upgrades from it instead of the published repos -- clo
 build->test loop. The result.json records a localRepo provenance block (derivative, repoPath,
 sourceSha, packages). Rejected for any other guest/interface/lane. Populate the repo first with
 derivative-maker --skip-published-packages.
+--local-repo-base DIR (required with --local-repo): the folder of that build,
+/srv/derivative-maker/USER, with --build-slot /srv/derivative-maker/USER/SLOT.
 
 A pre-bless candidate installs under a disposable eph-inst-GUEST-VERSION
 account; a blessed release (version == stable pin) uses persist-inst-GUEST.
@@ -2753,6 +2759,11 @@ parse_args() {
             esac
             shift 2
             ;;
+         --local-repo-base)
+            [ "$#" -ge 2 ] || die "${SETUP_RC}" "missing value for --local-repo-base"
+            local_repo_base="$2"
+            shift 2
+            ;;
          --checks)
             run_checks='true'
             shift
@@ -2894,6 +2905,14 @@ main() {
       && { [ "${guest}" != 'whonix' ] || [ "${interface}" != 'cli' ] || [ "${lane}" != 'inst' ]; }; then
       print_usage >&2
       die "${SETUP_RC}" "--local-repo is valid only for the whonix cli inst lane (got guest='${guest}' interface='${interface}' lane='${lane}')"
+   fi
+   if [ -n "${local_repo}" ] && [ -z "${local_repo_base}" ]; then
+      die "${SETUP_RC}" "--local-repo needs --local-repo-base DIR, the folder of the user who built it: /srv/derivative-maker/USER[/SLOT]"
+   fi
+   if [ -n "${local_repo_base}" ]; then
+      [ -n "${local_repo}" ] || die "${SETUP_RC}" "--local-repo-base needs --local-repo"
+      ## Read by every dm-shared-apt-repo call below.
+      export LOCAL_APT_REPOSITORY_BASE="${local_repo_base}"
    fi
 
    ## Resolve + couple the MANDATORY --source to the artifact flags, deriving the origin

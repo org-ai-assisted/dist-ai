@@ -213,6 +213,18 @@ true > "${args}"
 VIT_ARGS="${args}" "${bin}" --dry-run --add 'whonix cli --iso "/a b.iso"' >/dev/null 2>&1 || qpd_rc=$?
 want "${qpd_rc}" 64 "double-quote-bearing --add rejected under --dry-run (exit 64)"
 
+# --- --local-repo needs --local-repo-base, and only the whonix cli inst lane gets both ---
+run --local-repo whonix --local-repo-base /srv/derivative-maker/alice/s1
+if has "whonix cli --lane inst --source official --channel stable --firmware bios --local-repo whonix --local-repo-base /srv/derivative-maker/alice/s1"; then
+   pass "--local-repo-base reaches the whonix cli inst lane"
+else
+   fail "--local-repo-base did not reach the whonix cli inst lane"
+fi
+lr_rc=0
+true > "${args}"
+VIT_ARGS="${args}" "${bin}" --dry-run --local-repo whonix >/dev/null 2>&1 || lr_rc=$?
+want "${lr_rc}" 64 "--local-repo without --local-repo-base rejected (exit 64)"
+
 printf '%s\n' "----"
 printf '%s\n' "passed=${pass_count} failed=${fail_count}"
 [ "${fail_count}" -eq 0 ]

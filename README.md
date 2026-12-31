@@ -826,18 +826,21 @@ manual-invoke (no scheduler).
 ```
 dm-release-run GUEST INTERFACE --source official|built [--lane inst|leak] \
     [--channel stable|developers] [--version VER] [--firmware bios|efi|efi-secureboot] \
-    [--iso PATH] [--ova-gw PATH --ova-ws PATH] [--local-repo kicksecure|whonix] \
+    [--iso PATH] [--ova PATH] [--local-repo kicksecure|whonix --local-repo-base DIR] \
     [--coreboot-rom PATH] [--provision] [--target virtualbox|kvm] [--dry-run]
 ```
 
 - `GUEST` = `kicksecure | whonix`; `INTERFACE` = `lxqt | cli`.
 - `--source` is **MANDATORY, no default** (absence fails loud): `official` downloads a
   published release (`--channel` picks the stream); `built` tests a LOCAL artifact --
-  kicksecure `--iso PATH`, or a whonix `--ova-gw PATH --ova-ws PATH` pair imported directly
-  via VBoxManage. A built run carries a build-distinct `--version` LABEL so it can never
+  kicksecure `--iso PATH`, or with `--provision` the unified whonix `--ova PATH` (Gateway and
+  Workstation in one file), imported directly via VBoxManage. A built run carries a build-distinct `--version` LABEL so it can never
   overwrite an official-release results cell.
 - `--lane inst|leak` is MANDATORY for whonix (both are real lanes); kicksecure is always
   `inst` (`--lane leak` is rejected).
+- `--local-repo-base DIR` is MANDATORY with `--local-repo`, here and in the two wrappers below:
+  the folder of the build, `/srv/derivative-maker/<user>[/<slot>]`. A lane runs as root and
+  cannot know which user built the repo.
 
 ### vbox-image-test-run (multi-lane batch + publish)
 
@@ -851,7 +854,7 @@ Each lane is one `dm-release-run` invocation's args as a single string --
 `"GUEST IFACE [dm-release-run args]"`:
 
 ```
-vbox-image-test-run [--no-publish] [--local-repo kicksecure|whonix] \
+vbox-image-test-run [--no-publish] [--local-repo kicksecure|whonix --local-repo-base DIR] \
   "kicksecure lxqt --source built --iso /path/to/Kicksecure-LXQt-<v>.Intel_AMD64.iso" \
   "whonix lxqt --source official --lane inst --channel stable" \
   "whonix lxqt --source official --lane leak --version 18.2.1.9"
@@ -871,8 +874,8 @@ cli BIOS `--lane inst`.
 
 ```
 vbox-image-test-batch [--iso KS_ISO] [--channel stable|developers] [--version VER] \
-    [--coreboot-rom ROM] [--local-repo kicksecure|whonix] [--add 'LANE']... \
-    [--no-publish] (--run | --dry-run)
+    [--coreboot-rom ROM] [--local-repo kicksecure|whonix --local-repo-base DIR] \
+    [--add 'LANE']... [--no-publish] (--run | --dry-run)
 ```
 
 - **Mode is required, execution is deliberate.** `--dry-run` (alias `--print-lanes`) PRINTS

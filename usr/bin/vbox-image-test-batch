@@ -54,13 +54,15 @@ me="${0##*/}"
 
 usage() {
    printf '%s\n' \
-      "Usage: ${me} [--iso KS_ISO] [--channel stable|developers] [--version VER] [--coreboot-rom ROM] [--local-repo kicksecure|whonix] [--add 'LANE']... [--no-publish] [--dry-run]" \
+      "Usage: ${me} [--iso KS_ISO] [--channel stable|developers] [--version VER] [--coreboot-rom ROM] [--local-repo kicksecure|whonix --local-repo-base DIR] [--add 'LANE']... [--no-publish] [--dry-run]" \
       "Runs the DEFAULT lane batch (kicksecure lxqt EFI+SecureBoot + BIOS; whonix lxqt BIOS inst + leak;" \
       "whonix cli BIOS inst) then publishes once (via vbox-image-test-run)." \
       "--local-repo kicksecure|whonix: close the build->test loop -- the whonix CLI INST lane upgrades from" \
       "the fast LOCAL apt repo (THIS build's packages). Applies to that lane ONLY (the lxqt inst lane cannot" \
       "get root for repo-add-local and HONESTLY keeps testing the published image; kicksecure built-testing" \
       "is via --iso, already closed). Populate the repo first: derivative-maker --skip-published-packages." \
+      "--local-repo-base DIR (required with --local-repo): folder of that build on the server," \
+      "/srv/derivative-maker/USER, with --build-slot /srv/derivative-maker/USER/SLOT." \
       "--version VER is REQUIRED with --channel developers (whonix developers OVAs are not auto-discoverable);" \
       "it is threaded into the whonix lanes only. The whonix INST lanes need a pre-provisioned pair at the" \
       "resolved version (with --channel developers, run dm-release-run ... --lane inst --provision first)." \
@@ -75,6 +77,7 @@ channel="stable"
 version=""
 coreboot_rom=""
 local_repo=""
+local_repo_base=""
 no_publish="false"
 dry_run="false"
 run="false"
@@ -144,6 +147,17 @@ while [ "$#" -ge 1 ]; do
          esac
          shift 2
          ;;
+      --local-repo-base)
+         [ "$#" -ge 2 ] || { printf '%s\n' "${me}: --local-repo-base needs a folder" >&2; exit 64; }
+         case "$2" in
+            *[[:space:]]*)
+               printf '%s\n' "${me}: --local-repo-base must not contain whitespace" >&2
+               exit 64
+               ;;
+         esac
+         local_repo_base="$2"
+         shift 2
+         ;;
       --no-publish)
          no_publish="true"
          shift
@@ -166,6 +180,11 @@ while [ "$#" -ge 1 ]; do
          ;;
    esac
 done
+
+if [ "${local_repo:+set}" != "${local_repo_base:+set}" ]; then
+   printf '%s\n' "${me}: --local-repo and --local-repo-base DIR (/srv/derivative-maker/USER[/SLOT] of the build) need each other" >&2
+   exit 64
+fi
 
 ## Validate the channel enum locally so a real run AND --dry-run reject the same inputs -- else
 ## --dry-run would print lanes carrying an invalid --channel that every lane then rejects.
@@ -205,7 +224,7 @@ whonix_src="--source official --channel ${channel}"
 ## rejects it; the lxqt lane HONESTLY keeps testing the published image), nor to leak, nor to
 ## kicksecure (kicksecure built-testing is via --iso, already a built-this-build lane). Empty = off.
 whonix_cli_inst="whonix cli --lane inst ${whonix_src} --firmware bios"
-[ -z "${local_repo}" ] || whonix_cli_inst="${whonix_cli_inst} --local-repo ${local_repo}"
+[ -z "${local_repo}" ] || whonix_cli_inst="${whonix_cli_inst} --local-repo ${local_repo} --local-repo-base ${local_repo_base}"
 
 lanes=(
    "kicksecure lxqt ${ks_src} --firmware efi-secureboot"

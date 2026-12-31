@@ -133,19 +133,30 @@ if grep --quiet --fixed-strings 'version a;b' "${lanes}"; then fail "raw unescap
 #     dm-release-run applies, so spacing cannot drop the flag. ---
 reset
 rc=0
-SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" --no-publish --local-repo whonix 'whonix cli --lane  inst --version 18' || rc=$?
+SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" --no-publish --local-repo whonix --local-repo-base /srv/derivative-maker/alice 'whonix cli --lane  inst --version 18' || rc=$?
 want "${rc}" 0 "double-space inst lane -> rc 0"
-if grep --quiet --fixed-strings -- '--local-repo whonix' "${lanes}"; then pass "double-space --lane inst got --local-repo appended"; else fail "double-space --lane inst DROPPED --local-repo (would test published packages, not the local build)"; fi
+if grep --quiet --fixed-strings -- '--local-repo whonix --local-repo-base /srv/derivative-maker/alice' "${lanes}"; then pass "double-space --lane inst got --local-repo appended"; else fail "double-space --lane inst DROPPED --local-repo (would test published packages, not the local build)"; fi
 
 # --- D companion: a single-space inst lane also gets it; a NON-inst whonix cli lane does not. ---
 reset
 rc=0
-SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" --no-publish --local-repo whonix 'whonix cli --lane inst --version 18' || rc=$?
+SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" --no-publish --local-repo whonix --local-repo-base /srv/derivative-maker/alice 'whonix cli --lane inst --version 18' || rc=$?
 if grep --quiet --fixed-strings -- '--local-repo whonix' "${lanes}"; then pass "single-space --lane inst got --local-repo appended"; else fail "single-space --lane inst did not get --local-repo"; fi
 reset
 rc=0
-SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" --no-publish --local-repo whonix 'whonix cli --version 18' || rc=$?
+SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" --no-publish --local-repo whonix --local-repo-base /srv/derivative-maker/alice 'whonix cli --version 18' || rc=$?
 if grep --quiet --fixed-strings -- '--local-repo whonix' "${lanes}"; then fail "non-inst whonix cli lane wrongly got --local-repo"; else pass "non-inst whonix cli lane left unchanged"; fi
+
+# --- E: the lane runs as root and cannot find the user who built the repo: without the folder it
+#     would test the wrong repo hours later. Refuse before any lane is dispatched. ---
+for args_s in '--local-repo whonix' '--local-repo-base /srv/derivative-maker/alice'; do
+   reset
+   rc=0
+   read -r -a args_a <<< "${args_s}"
+   SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" --no-publish "${args_a[@]}" 'whonix cli --lane inst --version 18' >/dev/null 2>&1 || rc=$?
+   want "${rc}" 64 "'${args_s}' alone is a usage error"
+   if [ -s "${lanes}" ]; then fail "'${args_s}' alone dispatched a lane"; else pass "'${args_s}' alone dispatches no lane"; fi
+done
 
 # --- no lanes: usage error ---
 rc=0
