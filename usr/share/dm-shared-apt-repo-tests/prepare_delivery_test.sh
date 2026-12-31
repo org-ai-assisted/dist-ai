@@ -165,6 +165,16 @@ else
    bad "expose with a symlink during 'cd': rc=${rc}, mounts: $(cat -- "${tmp}/mount.log")"
 fi
 
+## A symlink to a mount is not "already mounted": 'mount' has to see it, and refuses it.
+true > "${tmp}/mount.log"
+ln --symbolic -- / "${tmp}/base/to-a-mount"
+PATH="${tmp}/bin:${PATH}" "${script_dir}/../../libexec/dist-ai/bind-mount-into-folder" "${tmp}/mirror" "${tmp}/base" to-a-mount
+if [ -s "${tmp}/mount.log" ]; then
+   ok "a symlink to a mount does not count as mounted"
+else
+   bad "a symlink to a mount counts as mounted"
+fi
+
 printf '%s\n' '' "${pass_count} pass, ${fail_count} fail"
 [ "${fail_count}" -eq 0 ] || exit 1
 exit 0

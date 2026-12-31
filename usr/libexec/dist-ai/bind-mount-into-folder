@@ -29,7 +29,7 @@ if [ "$(readlink -- /proc/self/cwd)" != "${folder}" ]; then
   exit 1
 fi
 mkdir --parents -- "${name}"
-if mountpoint --quiet -- "${name}"; then
+if mountpoint --quiet --nofollow -- "${name}"; then
   exit 0
 fi
 ## All options in one call: the mount is never writable, and a separate remount would follow a symlink.

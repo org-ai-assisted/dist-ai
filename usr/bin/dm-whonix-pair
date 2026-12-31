@@ -2474,6 +2474,25 @@ ws_func_cli_upgrade_detached() {
 ## never transitions to sysmaint. This guard is the reboot_sysmaint_fn the battery takes; it fails
 ## loud if a future sysmaint-session check ever reintroduces a reboot the CLI edition cannot do
 ## (no boot-role=sysmaint in the cmdline, no sysmaint account to guestcontrol into).
+## Restart the Workstation from its current disk (no snapshot restore), into the user session.
+ws_func_reboot_user() {
+   vm="${ws}"
+   if [ "${target}" = kvm ]; then
+      kvm_clean_poweroff "${ws}" \
+         || die "${FAIL_RC}" "${ws}: did not power off for the reboot after the upgrade"
+      virsh_session start "${ws}" >/dev/null 2>&1 \
+         || die "${FAIL_RC}" "${ws}: cannot start after the upgrade"
+   else
+      ## wait_vm_off is the authority on the off state.
+      clean_poweroff || true
+      wait_vm_off "${ws}" 20 \
+         || die "${FAIL_RC}" "${ws}: did not power off for the reboot after the upgrade"
+      "${VBOXMANAGE}" startvm "${ws}" --type headless >/dev/null
+   fi
+   wait_guestcontrol_ready user 300 \
+      || die "${FAIL_RC}" "${ws}: guestcontrol not ready after the upgrade and a reboot"
+}
+
 cli_no_sysmaint_reboot() {
    die "${FAIL_RC}" "CLI functional battery must not reboot to sysmaint -- the CLI edition has no user/sysmaint split"
 }
@@ -2835,8 +2854,10 @@ main_functional_cli() {
       printf '%s\n' "${me}: [functional-cli] verify the local build payloads are installed in the Workstation"
       ws_func_verify_local_repo_installed
    fi
-   ## check 8 in the user phase (before the sysmaint reboot), via a real console login.
-   ws_cli_console_systemcheck
+   ## check 8 via a real console login. With a local repo it runs after the battery instead.
+   if [ -z "${local_repo}" ]; then
+      ws_cli_console_systemcheck
+   fi
    RELEASE_CHECK_SKIP_REASON[6]='CLI edition has no graphical session (no labwc compositor)'
    RELEASE_CHECK_SKIP_REASON[8]='run separately via a real console login (ws_cli_console_systemcheck); guestcontrol has no logind user manager'
    ## CLI edition has NO user/sysmaint split (wiki/sysmaint): route-skip check 2 (the
@@ -2853,6 +2874,14 @@ main_functional_cli() {
    ## ws_cli_console_systemcheck (NN 58/59) above.
    if ! run_release_check_battery ws_func_cli_exec cli_no_sysmaint_reboot '' wp_story_check; then
       die "${FAIL_RC}" "release check ${RELEASE_CHECK_FAILED_NUM:-?} (${RELEASE_CHECK_FAILED_REASON:-unknown}) FAILED"
+   fi
+   ## systemcheck needs a reboot after the upgrade (check 3 of the battery): remount-secure and
+   ## the pam_namespace mounts of the new packages start only at boot.
+   if [ -n "${local_repo}" ]; then
+      printf '%s\n' "${me}: [functional-cli] reboot the upgraded Workstation"
+      ws_func_reboot_user
+      ws_func_tor_gate
+      ws_cli_console_systemcheck
    fi
    printf '%s\n' "${me}: [functional-cli] PASS -- Workstation passed the CLI release-check battery + console-login systemcheck"
    story_card 90 functional-verdict "PASS -- CLI release-check battery + console systemcheck" "The Workstation passed the CLI numbered release-check battery over the Gateway's Tor, plus systemcheck via a real console login (check 8). Per-check cards above carry each result."
