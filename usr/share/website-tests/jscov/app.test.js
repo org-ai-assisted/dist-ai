@@ -204,11 +204,14 @@ test("code-select copy button: clicking marks .copied then clears (fallback path
   assert.ok(cs.classList.contains("copied"), "flashes copied on click");
 });
 
-// A copy box at `box` ({left, right, top, bottom}) with a 216x30 hint in a 360px wide screen.
+// A copy button at `box` ({left, right, top, bottom}) with a 216x30 hint in a 360px wide screen. The code
+// box around it is taller than any screen, so a hint placed by that box would miss the screen.
 function copyHint(box) {
   const w = load('<span class="code-select" data-code="x">x</span>');
   const cs = w.document.querySelector(".code-select"), tip = cs.querySelector(".tooltip2");
-  cs.getBoundingClientRect = () => ({ ...box, width: box.right - box.left, height: box.bottom - box.top });
+  cs.getBoundingClientRect = () => ({ left: 0, right: 1000, width: 1000, top: -20, bottom: 4000, height: 4020 });
+  cs.querySelector(".cbutton").getBoundingClientRect =
+    () => ({ ...box, width: box.right - box.left, height: box.bottom - box.top });
   Object.defineProperty(tip, "offsetWidth", { value: 216 });
   Object.defineProperty(tip, "offsetHeight", { value: 30 });
   Object.defineProperty(w.document.documentElement, "clientWidth", { value: 360 });
@@ -216,7 +219,7 @@ function copyHint(box) {
   return { w, cs, tip, fire };
 }
 
-test("copy hint: a top-layer popover, centred above its box, the arrow on the box", () => {
+test("copy hint: a top-layer popover, centred above its button, the arrow on the button", () => {
   const { tip, fire } = copyHint({ left: 130, right: 230, top: 300, bottom: 330 });
   assert.equal(tip.getAttribute("popover"), "manual", "top layer: no tab pane or share menu cuts it off");
   fire("mouseenter");
@@ -230,13 +233,16 @@ test("copy hint: stays inside the screen at the left, right and top edge", () =>
   const left = copyHint({ left: 10, right: 75, top: 300, bottom: 330 });
   left.fire("mouseenter");
   assert.equal(left.tip.style.left, "8px");
-  assert.equal(left.tip.style.getPropertyValue("--arrow-x"), "34.5px", "the arrow still points at the box");
+  assert.equal(left.tip.style.getPropertyValue("--arrow-x"), "34.5px", "the arrow still points at the button");
+  const edge = copyHint({ left: -10, right: 10, top: 300, bottom: 330 });
+  edge.fire("mouseenter");
+  assert.equal(edge.tip.style.getPropertyValue("--arrow-x"), "13px", "the arrow stays on the hint");
   const right = copyHint({ left: 290, right: 355, top: 300, bottom: 330 });
   right.fire("mouseenter");
   assert.equal(right.tip.style.left, "136px");
   const top = copyHint({ left: 130, right: 230, top: 20, bottom: 50 });
   top.fire("mouseenter");
-  assert.equal(top.tip.style.top, "58px", "below the box when there is no room above");
+  assert.equal(top.tip.style.top, "58px", "below the button when there is no room above");
   assert.equal(top.tip.classList.contains("tip-below"), true);
 });
 
@@ -248,10 +254,11 @@ test("copy hint: closes on leave and on scroll, and stays after a copy until its
   w.dispatchEvent(new w.Event("scroll"));
   assert.equal(tip.__popoverOpen, false, "closes on scroll");
   const timers = [];
-  w.setTimeout = (cb) => timers.push(cb);
+  w.setTimeout = (cb, ms) => timers.push({ cb, ms });
   fire("click"); fire("mouseleave");
   assert.equal(tip.__popoverOpen, true, "the copied message outlives the pointer");
-  timers.forEach((cb) => cb());
+  assert.deepEqual(timers.map((x) => x.ms), [3000], "only the copy timer closes it, not the leave");
+  timers.forEach((x) => x.cb());
   assert.equal(tip.__popoverOpen, false);
   assert.equal(cs.classList.contains("copied"), false);
 });
