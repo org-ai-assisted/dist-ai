@@ -71,7 +71,10 @@ push_env="${work}/push.env"
 cat > "${bin}/git" <<STUB
 #!/bin/bash
 case "\$*" in
-   *' push --dry-run '*) exit "\${DRY_RUN_RC:-0}" ;;
+   *' push --dry-run '*)
+      printf '%s\n' 'dry-run output' >&2
+      exit "\${DRY_RUN_RC:-0}"
+      ;;
 esac
 for a in "\$@"; do
    if [ "\$a" = 'push' ]; then
@@ -194,6 +197,10 @@ check "a push that would be refused does not push" "$(pushed)" "pushed:no"
 check "a push that would be refused is reported" "${out}" "the push would be refused"
 suite_started() { [[ "${out}" == *'demo consistency check'* ]] && printf '%s' 'suite:yes' || printf '%s' 'suite:no'; }
 check "a push that would be refused does not start the suite" "$(suite_started)" "suite:no"
+dry_run_shown() { [[ "${out}" == *'dry-run output'* ]] && printf '%s' 'shown:yes' || printf '%s' 'shown:no'; }
+check "the reason for the refusal is shown" "$(dry_run_shown)" "shown:yes"
+run_deploy
+check "an accepted dry run is not shown, as it reads like a real push" "$(dry_run_shown)" "shown:no"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]

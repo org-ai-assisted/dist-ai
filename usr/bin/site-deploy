@@ -214,8 +214,12 @@ if [ "${check_only}" != 'true' ]; then
       die 1 "${remote}/${gate_branch} (${remote_tip}) is not in this checkout's history: fetch and merge it, then re-run. Refusing to publish."
    fi
    ## A dry run still runs the global pre-push checks (secrets, workflow files), which take seconds.
-   SITE_DEPLOY_SKIP=1 git -C "${repo_dir}" push --dry-run -- "${remote}" "${gated_head}:refs/heads/${gate_branch}" \
-      || die 1 "the push would be refused, see above. Refusing to publish."
+   ## Its output reads like a real push, so show it only when it explains a refusal.
+   if ! dry_run_out="$(SITE_DEPLOY_SKIP=1 git -C "${repo_dir}" push --dry-run -- \
+         "${remote}" "${gated_head}:refs/heads/${gate_branch}" 2>&1)"; then
+      printf '%s\n' "${dry_run_out}" >&2
+      die 1 "the push would be refused, see above. Refusing to publish."
+   fi
 fi
 
 ## compose_gate_tree: the PUBLISHED parent site with this repo's gated commit at its mount path, which
