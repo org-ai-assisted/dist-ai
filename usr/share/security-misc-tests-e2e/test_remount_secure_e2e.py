@@ -28,12 +28,11 @@ sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.abspath(__file__)), '..', 'security-misc-tests-root'))
 import mount_behaviour  # noqa: E402  # pylint: disable=wrong-import-position
 
-QUBES = os.path.isfile('/usr/share/qubes/marker-vm')
+## An App Qube. In a template, /home and /usr/local are not bind mounts from /rw.
+QUBES = os.path.isfile('/usr/share/qubes/marker-vm') and os.path.ismount('/usr/local')
 POLICY = mount_behaviour.policy_for(QUBES)
 ## No regular file can be created here.
 NO_FILES = ('/proc', '/sys')
-## Not present on every system.
-OPTIONAL = ('/boot/efi',)
 INITRAMFS = '/run/initramfs'
 USERS = ('smrse2e1', 'smrse2e2')
 PROBE = 'dm-remount-secure-probe'
@@ -111,7 +110,7 @@ class RemountSecureE2E(unittest.TestCase):
 
     def test_2_every_directory_follows_the_policy(self):
         for directory, (nosuid, nodev, noexec_level) in POLICY.items():
-            if directory in OPTIONAL and not os.path.isdir(directory):
+            if directory in mount_behaviour.OPTIONAL and not os.path.isdir(directory):
                 continue
             with self.subTest(directory=directory, level=self.level):
                 if self.level == 0:

@@ -22,6 +22,7 @@ where the folder is executable: test all levels."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -76,6 +77,8 @@ OTHER_MOUNTS = {
     ## Qubes mounts it during early boot.
     '/usr/lib/modules': (False, False, NEVER),
 }
+## Not present on every system.
+OPTIONAL = ('/boot/efi', '/run/qubes-rpc')
 ## No regular file (/proc, /sys) or no owner and device node (vfat) possible.
 FLAGS_ONLY = ('/proc', '/sys', '/boot/efi')
 ## Containers need setuid and devices. Only root can enter.
@@ -110,8 +113,10 @@ def plant_and_use(folder, uid):
     """Root plants, the account uses. Returns what worked: (program, setuid, device)."""
     private = tempfile.mkdtemp(prefix=PREFIX, dir=folder)
     try:
-        os.chown(private, uid, uid)
-        program, setuid, device = (os.path.join(private, name) for name in 'psd')
+        ## The account can enter, but not replace what root writes.
+        os.chown(private, 0, uid)
+        os.chmod(private, 0o750)  # nosec B103
+        program,setuid, device = (os.path.join(private, name) for name in 'psd')
         ## The account must be able to use them, else the test proves nothing.
         shutil.copyfile('/usr/bin/true', program)
         # codeql[py/overly-permissive-file]
@@ -137,7 +142,8 @@ def plant_and_use(folder, uid):
 
             started = use(entry + 'p')
             identity = use(entry + 's', '-u')
-            written = use('/usr/bin/dd', 'if=/dev/zero', 'of=' + entry + 'd', 'bs=1',
+            ## Reads a regular file: /dev is under test too.
+            written = use('/usr/bin/dd', 'if=/usr/bin/true', 'of=' + entry + 'd', 'bs=1',
                           'count=1', 'conv=notrunc')
         finally:
             os.close(handle)
@@ -150,10 +156,11 @@ def plant_and_use(folder, uid):
 
 def writable_mounts(roots):
     mounts = set()
-    with open('/proc/self/mounts', encoding='utf-8') as handle:
+    with open('/proc/self/mounts', encoding='utf-8', errors='surrogateescape') as handle:
         for line in handle:
             _, folder, _, options, _ = line.split(' ', 4)
-            folder = folder.encode().decode('unicode_escape')
+            ## The kernel writes a space as \040.
+            folder = re.sub(r'\\([0-7]{3})', lambda octal: chr(int(octal[1], 8)), folder)
             if ('rw' in options.split(',') and os.path.isdir(folder)
                     and in_roots(folder, roots)
                     and not any(below(folder, skip) for skip in FLAGS_ONLY)):
@@ -163,10 +170,12 @@ def writable_mounts(roots):
 
 def use_as_account(roots):
     """Runs as the account: starts a program in every folder that it can write to."""
+    ## Mounts are searched separately: find stops at a writable folder, and a mount below it
+    ## has options of its own.
     found = subprocess.run(
-        ['/usr/bin/find', *roots, '(', '-path', '/proc', '-o', '-path', '/sys', ')',
+        ['/usr/bin/find', *roots, *sorted(writable_mounts(roots)), '(', '-path', '/proc', '-o', '-path', '/sys', ')',
          '-prune', '-o', '-type', 'd', '-writable', '-print0', '-prune'],
-        capture_output=True, text=True, check=False).stdout
+        capture_output=True, encoding='utf-8', errors='surrogateescape', check=False).stdout
     result: dict[str, bool | None] = {}
     for folder in filter(None, found.split('\0')):
         try:
@@ -233,7 +242,8 @@ def check_planted(report, level, uid, roots, qubes):
             report.notes.append('%s: NOT TESTED, no such files possible' % folder)
             continue
         if not os.path.isdir(folder):
-            report.failures.append('%s: does not exist' % folder)
+            (report.notes if folder in OPTIONAL else report.failures).append(
+                '%s: does not exist' % folder)
             continue
         rule = policy[folder]
         used = plant_and_use(folder, uid)
@@ -243,6 +253,8 @@ def check_planted(report, level, uid, roots, qubes):
                 folder, 'runs' if program else 'does not run'))
         if used[1] is False and not rule[0] and expected:
             report.failures.append('%s: a setuid-root program does not work' % folder)
+        if not used[2] and not rule[1]:
+            report.failures.append('%s: a device node does not work' % folder)
     for folder in sorted(writable_mounts(roots) - set(policy)):
         if any(below(folder, storage) for storage in CONTAINER_STORAGE):
             report.notes.append('%s: container storage, not tested' % folder)

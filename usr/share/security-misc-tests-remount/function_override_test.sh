@@ -18,6 +18,7 @@
 ##   - an overridden function ('_opt') changes that mountpoint's mount options
 ##   - a non-overridden mountpoint ('/etc') is unaffected
 ##   - a drop-in that RELAXES options (removes an option) also takes effect
+##   - in Qubes, overriding '_home' covers /rw/home too
 
 set -o errexit
 set -o nounset
@@ -122,12 +123,19 @@ _srv() {
 }
 CONF
 
-PATH="${stub_dir}:${PATH}" \
-  HELPER_SCRIPTS_PATH="${helper_dir}" \
-  remount_secure_config_list_str="${dropin_dir};/nonexistent" \
-  remount_secure_runtime_dir="${run_dir}" \
-  remount_secure_cmdline_file=/dev/null \
-  bash -- "${rs_bin}" >/dev/null 2>&1 || fail "remount-secure exited non-zero with a drop-in override."
+## The Qubes marker is any existing file.
+run_remount_secure() {
+  PATH="${stub_dir}:${PATH}" \
+    HELPER_SCRIPTS_PATH="${helper_dir}" \
+    remount_secure_config_list_str="${dropin_dir};/nonexistent" \
+    remount_secure_runtime_dir="${run_dir}" \
+    remount_secure_cmdline_file=/dev/null \
+    remount_secure_qubes_marker="${rs_bin}" \
+    bash -- "${rs_bin}" 2>&1
+}
+
+output="$(run_remount_secure)" || fail "remount-secure exited non-zero with a drop-in override."
+assert_contains 'rw home handled without override' "${output}" "'/rw/home'"
 
 log="$(cat -- "${mount_log}")"
 [ -n "${log}" ] || fail "no mount invocations recorded (dispatch did not run)."
@@ -142,5 +150,10 @@ assert_absent 'srv override dropped nodev' "${srv_line}" 'nodev'
 etc_line="$(printf '%s\n' "${log}" | grep -- ' /etc$')" || fail "no /etc mount recorded."
 assert_contains 'etc baseline untouched' "${etc_line}" 'nosuid,nodev'
 assert_absent 'etc not overridden' "${etc_line}" 'noexec'
+
+## In Qubes, a mount on /rw/home also lands on /home and would undo the override.
+printf '%s\n' '_home() { true; }' > "${dropin_dir}/60_home.conf"
+output="$(run_remount_secure)" || fail "remount-secure exited non-zero with '_home' overridden."
+assert_absent 'home override covers rw home' "${output}" "'/rw/home'"
 
 printf '%s\n' "PASS: remount-secure drop-in function override"

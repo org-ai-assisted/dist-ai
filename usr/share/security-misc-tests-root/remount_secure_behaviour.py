@@ -20,6 +20,7 @@ import mount_behaviour
 UID = 61999
 MARKER = '/run/qubes-marker'
 CONTROL = '/rw/control'
+NESTED = '/rw/home/tester/disk'
 LOGIN_MOUNT = '/var/tmp/tmp-inst'  # nosec B108
 ## Read now: the mounts made here can hide this folder.
 ACCOUNT_SOURCE = mount_behaviour.account_source()
@@ -44,9 +45,19 @@ def make_layout():
     mount('--make-rshared', '/')
     ## pam_namespace mounts it at login, with the options that /var/tmp has then. A login is
     ## after remount-secure at boot, but the one that started this test was before it.
-    for folder in mounted_folders():
-        if folder == LOGIN_MOUNT:
-            subprocess.run(['umount', LOGIN_MOUNT], check=True)
+    ## Other mounts of the machine would stay in the mount table, below the ones made here.
+    os.chdir('/')
+    for folder in (LOGIN_MOUNT, *LAYOUT):
+        while folder in mounted_folders():
+            if subprocess.run(['umount', '--recursive', '--lazy', folder], check=False,
+                              capture_output=True).returncode != 0:
+                ## Hidden below another mount.
+                break
+    ## The machine can be hardened already. remount-secure never loosens a mount, so a lower
+    ## level would fail, and a higher one would prove nothing.
+    for folder in mount_behaviour.POLICY:
+        if mount_behaviour.in_roots(folder, MACHINE) and folder in mounted_folders():
+            mount('-o', 'remount,bind,suid,dev,exec', folder)
     mount('-t', 'tmpfs', '-o', 'nosuid,nodev,mode=755', 'tmpfs', '/run')
     mount('-t', 'tmpfs', '-o', 'nosuid,nodev,mode=755', 'tmpfs', '/rw')
     ## Without any flag: remount-secure must add all.
@@ -90,6 +101,7 @@ def main():
     script = os.open(sys.argv[1], os.O_RDONLY)
     level = int(sys.argv[2])
     failures = []
+    os.umask(0o022)
     make_layout()
 
     mount('-t', 'tmpfs', '-o', 'suid,dev,exec', 'tmpfs', CONTROL)
@@ -114,7 +126,10 @@ def main():
         failures.append('--check exited %d:\n%s' % (checked.returncode, checked.stdout))
     before = len(mounted_folders())
     for argv in ((str(level),), ('--force', str(level))):
-        remount_secure(script, *argv)
+        again = remount_secure(script, *argv)
+        if again.returncode != 0:
+            failures.append('running again with %s exited %d:\n%s%s' % (
+                argv, again.returncode, again.stdout, again.stderr))
     after = len(mounted_folders())
     if after != before:
         failures.append('running again changed the mounts: %d, then %d' % (before, after))
@@ -131,8 +146,22 @@ def main():
                  if line not in report.failures and line.startswith(folder)]
         if not found:
             failures.append('not detected: %s mounted with %s' % (folder, option))
-        opposite = option[2:] if option.startswith('no') else 'no' + option
-        mount('-o', 'remount,bind,' + opposite, folder)
+        if option.startswith('no'):
+            ## Not a folder of remount-secure.
+            mount('-o', 'remount,bind,' + option[2:], folder)
+            continue
+        remount_secure(script, '--force', str(level))
+        left = [line for line in examine(level, LAYOUT).failures
+                if line not in report.failures]
+        if left:
+            failures.append('--force did not repair %s mounted with %s: %s' % (
+                folder, option, left))
+    if level == 3:
+        ## A mount of the account inside its noexec home folder.
+        os.mkdir(NESTED)
+        mount('-t', 'tmpfs', '-o', 'nosuid,nodev,uid=%d' % UID, 'tmpfs', NESTED)
+        if not any(line.startswith(NESTED) for line in examine(level, LAYOUT).failures):
+            failures.append('not detected: %s mounted without noexec' % NESTED)
 
     for failure in failures:
         print('FAIL: level %d: %s' % (level, failure), file=sys.stderr)
