@@ -933,9 +933,7 @@ assert "verdict_script: the sentinel carries the failed_units field" \
 vstub="${work}/vstub"
 mkdir --parents -- "${vstub}"
 ## Keep the guest's log out of the host's /var/log.
-printf '%s\n' "${vscript//\/var\/log\//"${vstub}/"}" > "${vstub}/verdict"
-assert "verdict run: the script under test writes no host log" \
-   test "$(grep --count --fixed-strings -- '/var/log/' "${vstub}/verdict")" = 0
+printf '%s\n' "${vscript//\/var\/log\//"${vstub@Q}/"}" > "${vstub}/verdict"
 cat > "${vstub}/systemctl" <<'STUB'
 #!/bin/bash
 case "$*" in
@@ -959,6 +957,7 @@ verdict_failed_units() {
       | sed --quiet 's/^QUBES_BOOTTEST_VERDICT .*failed_units=//p'
 }
 assert "verdict run: no failed unit -> none" test "$(verdict_failed_units)" = none
+assert "verdict run: the log lands in the test folder" test -f "${vstub}/qubes-boottest-systemcheck.log"
 assert "verdict run: a failed system unit is reported" \
    test "$(verdict_failed_units STUB_SYSTEM_FAILED='a.service loaded failed failed A')" = a.service
 assert "verdict run: a failed user unit is reported" \
