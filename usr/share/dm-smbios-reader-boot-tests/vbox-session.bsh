@@ -211,12 +211,13 @@ vm_failure_summary() {
    local out_dir="$1" problems='' found=''
    if [ -s "${out_dir}/guest-memory.txt.gz" ]; then
       ## One pass, so an incomplete read cannot look like a complete one without problems.
-      ## nft ("BUG:") and libgcrypt ("Oops:") have such texts of their own, in the memory of most guests.
+      ## nft and a terminal game ("BUG:") and libgcrypt ("Oops:") have such texts of their own, in the
+      ## memory of many guests.
       ## Drop them before 'head', else they can push out the real messages.
       found="$(timeout --foreground --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" zcat -- "${out_dir}/guest-memory.txt.gz" 2>/dev/null \
          | grep --extended-regexp '^(Linux version [0-9]|CAPTURE-CUT-OFF|(MESSAGE=)?(WARNING: CPU: [0-9]+ PID: |BUG: .*[0-9]|Oops: |Kernel panic - not syncing: |rcu: INFO: rcu_|INFO: task .*:[0-9]+ blocked ))' \
          | cut --characters=1-200 \
-         | grep --invert-match --extended-regexp '%|^(MESSAGE=)?(BUG: (Internal error: |chain length is |string_is_utf8\(\))|Oops: md debug )' \
+         | grep --invert-match --extended-regexp '%|^(MESSAGE=)?(BUG: (Internal error: |chain length is |string_is_utf8\(\)|timeout < 0$)|Oops: md debug )' \
          | sort --unique | head --lines=1000)" || found+=$'\nCAPTURE-CUT-OFF'
       problems="$(grep --invert-match --extended-regexp '^(Linux version|CAPTURE-CUT-OFF|$)' <<< "${found}" \
          | sed 's/^MESSAGE=//' | sort --unique | head --lines=20)" || true

@@ -170,7 +170,7 @@ assert "summary: other kernel bug not called the vboxguest bug" test -z "$(summa
 STUB_KERNEL_TEXT='WARNING: CPU: %d PID: %d at %s:%d %pS' run_exit 2 functional >/dev/null
 assert "summary: a bare message text of the kernel image is not a problem" summary_has 'no known problem message found'
 for text in 'BUG: Internal error: Unexpected alteration of l3 expression' 'BUG: chain length is 0' \
-   'BUG: string_is_utf8() called with NULL str but non-zero len.' 'Oops: md debug already started'; do
+   'BUG: string_is_utf8() called with NULL str but non-zero len.' 'BUG: timeout < 0' 'Oops: md debug already started'; do
    STUB_KERNEL_TEXT="${text}" run_exit 2 functional >/dev/null
    assert "summary: text of a program is not a kernel problem: ${text}" summary_has 'no known problem message found'
 done
