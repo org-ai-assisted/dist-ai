@@ -72,6 +72,15 @@ expected_user="$(id --user --name)"
 got="$(SUDO_USER=games "${subject}" repo-path whonix 2>/dev/null || true)"
 if [ "${got}" = "/srv/derivative-maker/${expected_user}/aptrepo_local/whonix" ]; then pass "default folder is per build user"; else fail "wrong default folder (got '${got}')"; fi
 
+## 1c. Root without sudo: the login user.
+if [ "${EUID}" = "0" ]; then
+   mkdir -- "${tmp}/bin"
+   printf '%s\n' '#!/bin/bash' 'printf "%s\n" games' > "${tmp}/bin/logname"
+   chmod 0755 -- "${tmp}/bin/logname"
+   got="$(env --unset=SUDO_USER PATH="${tmp}/bin:${PATH}" "${subject}" repo-path whonix 2>/dev/null || true)"
+   if [ "${got}" = "/srv/derivative-maker/games/aptrepo_local/whonix" ]; then pass "root without sudo: folder of the login user"; else fail "root without sudo: wrong folder (got '${got}')"; fi
+fi
+
 ## 2. Slot set AND the slotted repo exists -> slotted (a laned build is matched).
 got="$(DM_SHARED_APT_REPO_ROOT="${tmp}" dist_build_slot=laned "${subject}" repo-path whonix 2>/dev/null || true)"
 if [ "${got}" = "${tmp}/laned/aptrepo_local/whonix" ]; then pass "slot with a populated slotted repo -> slotted"; else fail "laned repo not followed (got '${got}')"; fi

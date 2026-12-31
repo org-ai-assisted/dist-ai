@@ -2497,10 +2497,9 @@ rt_lane_whonix_inst() {
    ## --local-repo (gated to this lane in main) forwards to dm-whonix-pair, which attaches +
    ## enables the fast LOCAL apt repo so check 3 upgrades THIS build. Empty = published repos.
    ## Resolve the repo's SHARE HOST PATH here as ROOT (where dist_build_slot is set) and pass it
-   ## down via --local-repo-base: the account-run attach in dm-whonix-pair otherwise re-derives a
-   ## slot-less path and maps a DIFFERENT repo than the root-side provenance records (a false
-   ## signal). repo-path prints <base>/aptrepo_local/<deriv>; strip to the base. On the non-slotted
-   ## single-session host base == the derived default, so this is a no-op there.
+   ## down via --local-repo-base: the account-run attach in dm-whonix-pair otherwise derives the
+   ## folder of ITS account and maps a DIFFERENT repo than the root-side provenance records (a
+   ## false signal). repo-path prints <base>/aptrepo_local/<deriv>; strip to the base.
    local -a lr_args=()
    if [ -n "${local_repo}" ]; then
       local lr_dir lr_base

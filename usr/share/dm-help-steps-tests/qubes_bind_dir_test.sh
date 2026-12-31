@@ -137,7 +137,7 @@ check "a failed copy leaves no directory that Qubes would bind" test ! -e "/rw/b
 check "a failed copy leaves no config" test ! -e /rw/config/qubes-bind-dirs.d/43_test.conf
 mount -o remount,size=4m /rw/bind-dirs/srv/large
 step "${large}" 43_test
-check "the next build copies all content" test "$(stat --format='%s' -- "${large}/content")" = "1048576"
+check "the next build copies all content" test "$(stat --format='%s' -- "/rw/bind-dirs${large}/content")" = "1048576"
 check "the next build leaves no partial copy" test ! -e "/rw/bind-dirs${large}.partial"
 umount -- "${large}"
 
