@@ -72,10 +72,11 @@ class TestIpForwarding(ScenarioTestBase):
                 self.assertEqual(r.exit_code, '1')
 
     def test_one_interface_enabled_aborts(self) -> None:
-        for kwargs, name in (({'ipv4_interface': '1'}, 'ipv4/conf/'),
-                             ({'ipv6_interface': '1'}, 'ipv6/conf/')):
+        for ipv4, ipv6, name in (('1', '0', 'ipv4/conf/'),
+                                 ('0', '1', 'ipv6/conf/')):
             with self.subTest(name=name):
-                r = self._run('0', '0', **kwargs)
+                r = self._run('0', '0', ipv4_interface=ipv4,
+                              ipv6_interface=ipv6)
                 self.assertCleanRun(r)
                 self.assertTrue(r.has_severity('error'))
                 self.assertRegex(r.joined(), f'Detected: <code>[^<]*{name}')
