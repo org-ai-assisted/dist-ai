@@ -30,7 +30,7 @@ class TestIpForwarding(ScenarioTestBase):
     def _run(self, ipv4: str, ipv6: str, ipv6_exists: bool = True,
              ipv4_interface: str = '0', ipv6_interface: str = '0',
              ipv6_interface_exists: bool = True, vanish: bool = False,
-             default: str = '0'):
+             ipv4_default: str = '0', ipv6_default: str = '0'):
         ## '[' is a builtin: a function of that name shadows it, so that the
         ## result does not depend on the IPv6 support of the test machine.
         ## An unmatched pattern stays as it is, so the stub also answers for the
@@ -45,7 +45,8 @@ class TestIpForwarding(ScenarioTestBase):
                    f'{IPV6}) echo {ipv6} ;; '
                    ## 'all' must not decide.
                    '/proc/sys/net/*/conf/all/*) echo 1 ;; '
-                   f'/proc/sys/net/*/conf/default/*) echo {default} ;; '
+                   f'/proc/sys/net/ipv4/conf/default/*) echo {ipv4_default} ;; '
+                   f'/proc/sys/net/ipv6/conf/default/*) echo {ipv6_default} ;; '
                    f'{IPV4_INTERFACE}) echo {ipv4_interface} ;; '
                    f'{IPV6_INTERFACE}) echo {ipv6_interface} ;; *) command cat "$@" ;; esac; }}\n'
                    f'[() {{ local a=("$@"); if builtin [ "${{a[-2]}}" = "{IPV6}" ] '
@@ -95,10 +96,27 @@ class TestIpForwarding(ScenarioTestBase):
                 self.assertEqual(r.exit_code, '1')
 
     def test_value_for_new_interfaces_aborts(self) -> None:
-        r = self._run('0', '0', default='1')
+        ipv4_default = IPV4_INTERFACE.replace('*', 'default')
+        ipv6_default = IPV6_INTERFACE.replace('*', 'default')
+        cases = [('1', '0', ipv4_default)]
+        ## The stub cannot add a file that the running kernel does not have.
+        if os.path.isfile(ipv6_default):
+            cases.append(('0', '1', ipv6_default))
+        for ipv4, ipv6, path in cases:
+            with self.subTest(path=path):
+                r = self._run('0', '0', ipv4_default=ipv4, ipv6_default=ipv6)
+                self.assertCleanRun(r)
+                self.assertTrue(r.has_severity('error'))
+                self.assertIn(f'Detected: <code>{path} is 1.', r.joined())
+                self.assertIn('CLEANUP 1', r.stdout)
+                self.assertEqual(r.exit_code, '1')
+
+    def test_unreadable_value_aborts_and_says_so(self) -> None:
+        r = self._run('', '0')
         self.assertCleanRun(r)
-        self.assertIn('conf/default/', r.joined())
         self.assertTrue(r.has_severity('error'))
+        self.assertIn(f'{IPV4} could not be read.', r.joined())
+        self.assertIn('CLEANUP 1', r.stdout)
         self.assertEqual(r.exit_code, '1')
 
     def test_removed_interface_is_ignored(self) -> None:
