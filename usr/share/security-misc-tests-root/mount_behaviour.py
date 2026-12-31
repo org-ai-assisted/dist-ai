@@ -78,7 +78,7 @@ OTHER_MOUNTS = {
     '/usr/lib/modules': (False, False, NEVER),
 }
 ## Not present on every system.
-OPTIONAL = ('/boot/efi', '/run/qubes-rpc')
+OPTIONAL = ('/boot/efi', '/run/qubes-rpc', '/rw/home', '/rw/config')
 ## No regular file (/proc, /sys) or no owner and device node (vfat) possible.
 FLAGS_ONLY = ('/proc', '/sys', '/boot/efi')
 ## Containers need setuid and devices. Only root can enter.
@@ -92,6 +92,9 @@ def policy_for(qubes):
     policy = {**POLICY, **EXEC_KEPT}
     if qubes:
         policy.update({**QUBES_POLICY, **QUBES_EXEC_KEPT})
+        ## An ordinary folder of /usr in a template.
+        if not os.path.ismount('/usr/local'):
+            del policy['/usr/local']
     return policy
 
 
@@ -113,25 +116,28 @@ def plant_and_use(folder, uid):
     """Root plants, the account uses. Returns what worked: (program, setuid, device)."""
     private = tempfile.mkdtemp(prefix=PREFIX, dir=folder)
     try:
-        ## The account can enter, but not replace what root writes.
-        os.chown(private, 0, uid)
-        # codeql[py/overly-permissive-file]
-        os.chmod(private, 0o750)  # nosec B103
-        program, setuid, device =(os.path.join(private, name) for name in 'psd')
-        ## The account must be able to use them, else the test proves nothing.
-        shutil.copyfile('/usr/bin/true', program)
-        # codeql[py/overly-permissive-file]
-        os.chmod(program, 0o755)  # nosec B103
-        shutil.copyfile('/usr/bin/id', setuid)
-        # codeql[py/overly-permissive-file]
-        os.chmod(setuid, 0o4755)  # nosec B103
-        os.mknod(device, 0o020600, os.makedev(1, 3))
-        # codeql[py/overly-permissive-file]
-        os.chmod(device, 0o666)  # nosec B103
-        ## Entered by descriptor, because a parent folder can be closed for the account.
-        handle = os.open(private, os.O_PATH)
+        ## Used by descriptor only: the owner of the folder can replace the path. A parent
+        ## folder can also be closed for the account.
+        handle = os.open(private, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
+            if os.fstat(handle).st_uid != 0 or os.listdir(handle):
+                raise RuntimeError('%s was replaced' % private)
             entry = '/proc/self/fd/%d/' % handle
+            program, setuid, device = (entry + name for name in 'psd')
+            ## The account must be able to use them, else the test proves nothing.
+            shutil.copyfile('/usr/bin/true', program)
+            # codeql[py/overly-permissive-file]
+            os.chmod(program, 0o755)  # nosec B103
+            shutil.copyfile('/usr/bin/id', setuid)
+            # codeql[py/overly-permissive-file]
+            os.chmod(setuid, 0o4755)  # nosec B103
+            os.mknod(device, 0o020600, os.makedev(1, 3))
+            # codeql[py/overly-permissive-file]
+            os.chmod(device, 0o666)  # nosec B103
+            ## The account can enter, but not replace what root wrote.
+            os.fchown(handle, 0, uid)
+            # codeql[py/overly-permissive-file]
+            os.fchmod(handle, 0o750)
 
             def use(*argv):
                 try:

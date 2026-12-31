@@ -152,8 +152,11 @@ def main():
             continue
         ## A hardened mount elsewhere that only names this folder as its source.
         mount('-t', 'tmpfs', '-o', 'nosuid,nodev,noexec', folder, CONTROL)
-        remount_secure(script, '--force', str(level))
+        repaired = remount_secure(script, '--force', str(level))
         subprocess.run(['umount', CONTROL], check=True)
+        if repaired.returncode != 0:
+            failures.append('--force exited %d for %s mounted with %s:\n%s%s' % (
+                repaired.returncode, folder, option, repaired.stdout, repaired.stderr))
         left = [line for line in examine(level, LAYOUT).failures
                 if line not in report.failures]
         if left:
