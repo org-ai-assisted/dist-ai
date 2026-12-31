@@ -37,11 +37,14 @@ class TestIpForwarding(ScenarioTestBase):
         ## pattern on a kernel without 'force_forwarding'.
         ipv6_rc = 0 if ipv6_exists else 1
         interface_rc = 0 if ipv6_interface_exists else 1
+        ## An empty value stands for a file that exists but cannot be read.
+        ipv4_read = (f'echo {ipv4}' if ipv4 else
+                     'echo "cat: Permission denied" >&2; return 1')
         return run_check_scenario_isolated(
             self.check(FILE), 'check_ip_forwarding_disabled',
             env_setup='verbose=1\nNO_EXIT_ON_IP_FORWARDING_DETECTION=0',
             stubs=('declare -A seen\n'
-                   f'cat() {{ case "$1" in {IPV4}) echo {ipv4} ;; '
+                   f'cat() {{ case "$1" in {IPV4}) {ipv4_read} ;; '
                    f'{IPV6}) echo {ipv6} ;; '
                    ## 'all' must not decide.
                    '/proc/sys/net/*/conf/all/*) echo 1 ;; '
