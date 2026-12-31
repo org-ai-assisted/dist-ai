@@ -60,19 +60,23 @@ suites, strict skip policy) with:
 | check_package_manager_running | yes | yes | - | finished in time / time limit, progress bar steps and text |
 | check_audio                 | yes | yes | -   | not requested / CI / no pw-play; isolated: no file / played / failed |
 | check_kernel_hardening_cmdline | yes | yes | -   | isolated: all-present / all-missing / each-token-individually-missing / substring-collision / qubes-info / empty-cmdline-info / verbose gating |
+| check_stream_isolation      | yes | -   | yes | isolated: no leak tests / SocksPort or TransPort failed / same or different address / no Tor / silent levels |
+| check_anondate              | yes | -   | yes | isolated: consensus verified, unverified, missing / clock out of range / wrong folder owner |
+| check_control_port_filter   | yes | -   | yes | isolated: running / starts late / never starts / not a Gateway |
+| check_network_interfaces    | yes | yes | -   | isolated: Kicksecure with and without network / eth0, eth1 down / TemplateVM skip |
+| check_warrant_canary        | yes | yes | yes | isolated: every skip reason / file missing, unsafe, unreadable, invalid, outdated, valid |
 | check_apt_repository        | yes | yes | -   | isolated: Enabled / Disabled / Legacy; Disabled fails even under --ci (security-update channel off is never masked) |
 
 ## Coverage gaps (ranked)
 
-**G1. Checks gated on absolute-path files (MOSTLY CLOSED).** Plain
+**G1. Checks gated on absolute-path files (CLOSED).** Plain
 `run_check_scenario` can stub bare commands and set globals, but not a guard like
 `[ -f /usr/share/qubes/marker-vm ]`, `[ -d /sys/firmware/efi ]`, or
 `[ -f /run/qubes/... ]`. `run_check_scenario_isolated` handles these via a
 bubblewrap mount namespace and is applied to check_grub_security,
 check_full_disk_encryption, check_tirdad_module, check_secure_boot, the
-check_tor.* trio, and the check_qubes.* pair. STILL TODO (same harness, just more
-scenarios): check_stream_isolation, check_anondate, check_control_port_filter,
-check_network_interfaces, check_warrant_canary.
+check_tor.* trio, the check_qubes.* pair, check_stream_isolation, check_anondate,
+check_control_port_filter, check_network_interfaces, and check_warrant_canary.
 
 **G2. Checks that invoke a binary by absolute path (CLOSED).** A bash function
 stub only shadows bare names. `run_check_scenario_isolated` places a fake at the
