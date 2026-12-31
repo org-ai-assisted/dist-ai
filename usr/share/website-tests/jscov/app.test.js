@@ -84,6 +84,8 @@ function load(bodyHtml, opts) {
   if (!w.IntersectionObserver) w.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
   w.print = () => {};  // jsdom throws "Not implemented" otherwise
   w.scrollTo = () => {};
+  // jsdom has no Popover API; the forced form neither throws nor flips an already matching state.
+  w.HTMLElement.prototype.togglePopover = function (force) { this.__popoverOpen = force; return force; };
   // Lazy payloads load via a same-origin fetch (connect-src 'self'); jsdom ships no fetch, so
   // stub it to resolve the seeded JSON. An unseeded URL resolves {ok:false} -> app.js degrades
   // to an empty index (never throws). Matches by basename so the carrier's ?h=/relative form is
@@ -202,6 +204,58 @@ test("code-select copy button: clicking marks .copied then clears (fallback path
   assert.ok(cs.classList.contains("copied"), "flashes copied on click");
 });
 
+// A copy box at `box` ({left, right, top, bottom}) with a 216x30 hint in a 360px wide screen.
+function copyHint(box) {
+  const w = load('<span class="code-select" data-code="x">x</span>');
+  const cs = w.document.querySelector(".code-select"), tip = cs.querySelector(".tooltip2");
+  cs.getBoundingClientRect = () => ({ ...box, width: box.right - box.left, height: box.bottom - box.top });
+  Object.defineProperty(tip, "offsetWidth", { value: 216 });
+  Object.defineProperty(tip, "offsetHeight", { value: 30 });
+  Object.defineProperty(w.document.documentElement, "clientWidth", { value: 360 });
+  const fire = (type) => cs.querySelector(".cbutton").dispatchEvent(new w.Event(type));
+  return { w, cs, tip, fire };
+}
+
+test("copy hint: a top-layer popover, centred above its box, the arrow on the box", () => {
+  const { tip, fire } = copyHint({ left: 130, right: 230, top: 300, bottom: 330 });
+  assert.equal(tip.getAttribute("popover"), "manual", "top layer: no tab pane or share menu cuts it off");
+  fire("mouseenter");
+  assert.equal(tip.__popoverOpen, true);
+  assert.deepEqual([tip.style.left, tip.style.top], ["72px", "262px"]);
+  assert.equal(tip.style.getPropertyValue("--arrow-x"), "108px");
+  assert.equal(tip.classList.contains("tip-below"), false);
+});
+
+test("copy hint: stays inside the screen at the left, right and top edge", () => {
+  const left = copyHint({ left: 10, right: 75, top: 300, bottom: 330 });
+  left.fire("mouseenter");
+  assert.equal(left.tip.style.left, "8px");
+  assert.equal(left.tip.style.getPropertyValue("--arrow-x"), "34.5px", "the arrow still points at the box");
+  const right = copyHint({ left: 290, right: 355, top: 300, bottom: 330 });
+  right.fire("mouseenter");
+  assert.equal(right.tip.style.left, "136px");
+  const top = copyHint({ left: 130, right: 230, top: 20, bottom: 50 });
+  top.fire("mouseenter");
+  assert.equal(top.tip.style.top, "58px", "below the box when there is no room above");
+  assert.equal(top.tip.classList.contains("tip-below"), true);
+});
+
+test("copy hint: closes on leave and on scroll, and stays after a copy until its timer ends", (t) => {
+  const { w, cs, tip, fire } = copyHint({ left: 130, right: 230, top: 300, bottom: 330 });
+  fire("mouseenter"); fire("mouseleave");
+  assert.equal(tip.__popoverOpen, false, "closes on leave");
+  fire("mouseenter");
+  w.dispatchEvent(new w.Event("scroll"));
+  assert.equal(tip.__popoverOpen, false, "closes on scroll");
+  const timers = [];
+  w.setTimeout = (cb) => timers.push(cb);
+  fire("click"); fire("mouseleave");
+  assert.equal(tip.__popoverOpen, true, "the copied message outlives the pointer");
+  timers.forEach((cb) => cb());
+  assert.equal(tip.__popoverOpen, false);
+  assert.equal(cs.classList.contains("copied"), false);
+});
+
 test("share copy-card: logo image button, raw text hidden, copies data-code", () => {
   const w = load('<span class="code-select cs-image" data-social="copy-mediawiki" '
     + 'data-code="[[P|T]]" data-button-image-src="/media/Mediawiki-logo.png.webp">[[P|T]]</span>');
@@ -275,7 +329,7 @@ test("per-heading share: first press clones the ONE proto, substitutes this head
   // the popover id prefix (ZZSHIDZZ) is rewritten to a per-heading-unique prefix, and the button's
   // popovertarget still MATCHES its panel id -- a duplicate/left-as-sentinel id would break the popover.
   const popBtn = menu.querySelector("button.share-icon");
-  const popPanel = menu.querySelector("[popover]");
+  const popPanel = menu.querySelector(".share-open-panel[popover]");
   assert.equal(popBtn.getAttribute("popovertarget"), popPanel.id,
     "the button's popovertarget matches its [popover] panel id after substitution");
   assert.ok(/^sh\d+-x$/.test(popPanel.id),
