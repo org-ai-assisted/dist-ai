@@ -69,8 +69,17 @@ sudo() {
 }
 STANDINS
 
-## Stand-in for /etc/profile, the trusted source of XDG_CONFIG_DIRS.
-printf '%s\n' 'export XDG_CONFIG_DIRS=/from-profile' > "${work_dir}/profile"
+## Stand-in for /etc/profile, the trusted source of XDG_CONFIG_DIRS. Like real profile
+## scripts it is not written for 'nounset', and may change PATH and the arguments.
+cat > "${work_dir}/profile" <<'PROFILE'
+if [ -z "$NOT_SET_ANYWHERE" ]; then
+  export XDG_CONFIG_DIRS="/from-profile${XDG_CONFIG_DIRS:+:${XDG_CONFIG_DIRS}}"
+fi
+export PATH="/from-profile:${PATH}"
+set --
+PROFILE
+## Must not be read: HOME can be the one of the user.
+printf '%s\n' 'export XDG_CONFIG_DIRS=/from-home' > "${work_dir}/.profile"
 
 fail=0
 
@@ -91,6 +100,7 @@ askpass="${HELPER_SCRIPTS_REPO}/usr/libexec/helper-scripts/sudo-askpass-gui"
 
 ## Runs a command as the given uid. The variables with 'from-user' must not reach root.
 ## Only gsudo-x needs DISPLAY: a Wayland session can be without it.
+## SHELLOPTS: exported if the tools are started with 'bash -x'.
 in_namespace() {
   local name uid
   local -a display
@@ -103,7 +113,7 @@ in_namespace() {
   fi
   bwrap --new-session --unshare-user --uid "${uid}" --gid "${uid}" --bind / / --dev /dev --proc /proc --tmpfs /run \
     --ro-bind "${work_dir}/profile" /etc/profile --setenv HOME "${work_dir}" --setenv SHELL /bin/sh \
-    --setenv XDG_CONFIG_DIRS /from-user --setenv QT_QPA_PLATFORMTHEME from-user \
+    --setenv SHELLOPTS errexit:nounset --setenv XDG_CONFIG_DIRS /from-user --setenv QT_QPA_PLATFORMTHEME from-user \
     --setenv BASH_ENV "${work_dir}/stand-ins.bsh" --setenv HELPER_SCRIPTS_PATH "${HELPER_SCRIPTS_REPO}" \
     "${display[@]}" --setenv SUDO_USER user --setenv LANG C.UTF-8 --unsetenv LC_ALL \
     --unsetenv SUDO_ASKPASS --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/user-bus \
@@ -134,6 +144,7 @@ for name in gsudo-wl gsudo-x; do
         "ACTIVATABLE=org.freedesktop.DBus"
       check "${name}: icons" "$(grep -E '^(QT_QPA_PLATFORMTHEME|XDG_CONFIG_DIRS)=' -- "${work_dir}/env" | sort | tr '\n' ' ' || true)" \
         "QT_QPA_PLATFORMTHEME=lxqt XDG_CONFIG_DIRS=/from-profile "
+      check "${name}: PATH unchanged" "$(grep -c '^PATH=.*from-profile' -- "${work_dir}/env" || true)" "0"
       continue
     fi
     check "${name}: password prompt" "$(grep '^SUDO_ASKPASS=' -- "${work_dir}/env" || true)" "SUDO_ASKPASS=${askpass}"
