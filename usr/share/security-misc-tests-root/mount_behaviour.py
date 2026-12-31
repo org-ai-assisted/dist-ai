@@ -275,7 +275,8 @@ def check_planted(report, level, uid, roots, qubes):
                                      and not found.st_mode & stat.S_ISVTX):
                 ## An account could move away a setuid-root program planted here.
                 flags = os.statvfs(folder).f_flag
-                used = (not flags & os.ST_NOEXEC, not flags & os.ST_NOSUID,
+                used = (not flags & os.ST_NOEXEC,
+                        not flags & (os.ST_NOEXEC | os.ST_NOSUID),
                         not flags & os.ST_NODEV)
                 report.notes.append('%s: an account can move files here, only mount options read' % folder)
             else:
