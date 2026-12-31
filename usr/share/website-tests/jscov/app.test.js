@@ -246,13 +246,15 @@ test("copy hint: stays inside the screen at the left, right and top edge", () =>
   assert.equal(top.tip.classList.contains("tip-below"), true);
 });
 
-test("copy hint: closes on leave and on scroll, and stays after a copy until its timer ends", (t) => {
+test("copy hint: closes on leave, scroll and resize, and stays after a copy until its timer ends", (t) => {
   const { w, cs, tip, fire } = copyHint({ left: 130, right: 230, top: 300, bottom: 330 });
   fire("mouseenter"); fire("mouseleave");
   assert.equal(tip.__popoverOpen, false, "closes on leave");
-  fire("mouseenter");
-  w.dispatchEvent(new w.Event("scroll"));
-  assert.equal(tip.__popoverOpen, false, "closes on scroll");
+  for (const type of ["scroll", "resize"]) {
+    fire("mouseenter");
+    w.dispatchEvent(new w.Event(type));
+    assert.equal(tip.__popoverOpen, false, `closes on ${type}: the button moves away from it`);
+  }
   const timers = [];
   w.setTimeout = (cb, ms) => timers.push({ cb, ms });
   fire("click"); fire("mouseleave");
