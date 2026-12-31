@@ -60,7 +60,7 @@ def attempt(kind, address, port, servers):
                 client.send(b"x")
         except TimeoutError:
             return "none"
-        except OSError:
+        except (ConnectionRefusedError, PermissionError):
             return "refused"
         ready = select.select(list(servers.values()), [], [], 0.8)[0]
         for local_port, server in servers.items():
