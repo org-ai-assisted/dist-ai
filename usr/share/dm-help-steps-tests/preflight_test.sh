@@ -440,6 +440,20 @@ else
    fail "another remote's 'ai' stood in for the unreachable fork CI builds from"
 fi
 
+## The fork answers and has no 'ai': the pin stands, a dead other remote does not matter.
+stalemirror_noai="${workdir}/stalemirror-noai.git"
+git_quiet init --quiet --bare -- "${stalemirror_noai}"
+git_quiet -C "${stalemirror}/sub" remote set-url org-ai-assisted "file://${stalemirror_noai}"
+git_quiet -C "${stalemirror}/sub" remote set-url aa_mirror "file://${workdir}/no-such-mirror.git"
+run_preflight "${stalemirror}" >/dev/null
+if grep --quiet --fixed-strings -- "gitlink behind the published 'ai' tip" "${workdir}/out.txt" \
+   && ! grep --quiet --fixed-strings -- 'ls-remote failed' "${workdir}/out.txt"; then
+   pass "a dead other remote does not fail a fork without 'ai'"
+else
+   fail "a dead other remote failed a fork that answered 'no ai'"
+   cat -- "${workdir}/out.txt" >&2
+fi
+
 ## --- a failed ls-remote is a hard failure, not a silent pass -----------------
 ## Canary: the inner pipeline's status must be ls-remote's, not the trailing read's.
 ## An unreachable network remote (and no other remote serving 'ai') must FAIL loud.

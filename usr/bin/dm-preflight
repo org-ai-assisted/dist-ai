@@ -181,7 +181,8 @@ fi
 ## 'ai' branch on SOME network remote and (b) whose pin is strictly an ANCESTOR of
 ## that tip fails. ALL network remotes are consulted, not just origin: in a dev
 ## clone without ci/configure-fork-mirror's insteadOf, origin is upstream (no 'ai')
-## while the fork remote (org-ai-assisted) carries it. No remote publishes 'ai' ->
+## while the fork remote (org-ai-assisted) carries it. The fork's answer is final, the
+## others count only in a clone without that remote. No remote publishes 'ai' ->
 ## the pin legitimately stands (ci/checkout-fork-branch keeps it). A clone with no
 ## network remote -> UNVERIFIED, not failed (the fetchability stage's leniency).
 ## Ahead/diverged is left to stage 2 / stage 3. A git/network error where a network
@@ -224,6 +225,8 @@ behind_report="$( git -C "${source_dir}" submodule --quiet foreach --recursive '
       }
       sha="$(printf "%s\n" "${ai_raw}" | { read -r s _ ; printf "%s" "${s}" ; })"
       if [ -n "${sha}" ]; then ai_tip="${sha}"; ai_remote="${r}"; break; fi
+      ## The fork has no ai: CI keeps the pin, whatever another remote says.
+      [ "${r}" = "org-ai-assisted" ] && break
    done
    if [ -z "${ai_tip}" ]; then
       ## No remote published ai. If a network remote ERRORED, freshness was not established.
