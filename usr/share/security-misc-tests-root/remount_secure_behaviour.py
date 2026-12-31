@@ -19,6 +19,9 @@ import mount_behaviour
 
 UID = 61999
 MARKER = '/run/qubes-marker'
+## As in Qubes: /rw/home is a source here.
+FSTAB = '/run/qubes-fstab'
+FSTAB_CONTENT = '/rw/home /home none noauto,bind,defaults 0 0\n'
 CONTROL = '/rw/control'
 NESTED = '/rw/home/tester/disk'
 LOGIN_MOUNT = '/var/tmp/tmp-inst'  # nosec B108
@@ -36,8 +39,7 @@ def mount(*argv):
 
 
 def mounted_folders():
-    with open('/proc/self/mounts', encoding='utf-8') as handle:
-        return [line.split(' ')[1] for line in handle]
+    return [folder for folder, _ in mount_behaviour.mounted_folders()]
 
 
 def make_layout():
@@ -72,11 +74,14 @@ def make_layout():
     mount('--bind', '/rw/bind-dirs/srv/store', '/srv/store')
     with open(MARKER, 'w', encoding='utf-8'):
         pass
+    with open(FSTAB, 'w', encoding='utf-8') as handle:
+        handle.write(FSTAB_CONTENT)
 
 
 def remount_secure(script, *argv):
     ## By descriptor, because the mounts made here can hide the checkout.
-    env = {**os.environ, 'remount_secure_qubes_marker': MARKER}
+    env = {**os.environ, 'remount_secure_qubes_marker': MARKER,
+           'LIBMOUNT_FSTAB': FSTAB}
     env.pop('NEWROOT', None)
     return subprocess.run(['bash', '/proc/self/fd/%d' % script, *argv],
                           capture_output=True, text=True, check=False, env=env,
@@ -110,6 +115,11 @@ def main():
         raise RuntimeError('without mount options all must work, else this test proves '
                            'nothing: program, setuid, device = %s' % (control,))
     subprocess.run(['umount', CONTROL], check=True)
+    ## From the filesystem of /usr, so that only the mount table shows it.
+    mount('--bind', '/usr/share', '/usr/local')
+    if '/usr/local' not in mount_behaviour.policy_for(True):
+        failures.append('a bind mount on /usr/local is not recognized')
+    subprocess.run(['umount', '/usr/local'], check=True)
 
     applied = remount_secure(script, str(level))
     if applied.returncode != 0:
@@ -134,12 +144,21 @@ def main():
     if after != before:
         failures.append('running again changed the mounts: %d, then %d' % (before, after))
 
+    if level == 3:
+        ## What the user relaxed stays relaxed, unless --force is used.
+        for folder in ('/home', '/rw/home'):
+            mount('-o', 'remount,bind,exec', '--target', folder)
+            remount_secure(script, str(level))
+            if os.statvfs(folder).f_flag & os.ST_NOEXEC:
+                failures.append('running again undid that the user relaxed ' + folder)
+        remount_secure(script, '--force', str(level))
+
     ## Each fault must be found, else the probe for it is blind.
     faults = {1: (('suid', '/srv'), ('dev', '/srv')),
               2: (('exec', '/srv'), ('dev', '/home')),
-              3: (('exec', '/home'), ('noexec', '/rw/config'))}[level]
+              3: (('exec', '/home'), ('exec', '/rw/home'), ('noexec', '/rw/config'))}[level]
     for option, folder in faults:
-        if not os.path.ismount(folder):
+        if folder not in mounted_folders():
             mount('--bind', folder, folder)
         mount('-o', 'remount,bind,' + option, folder)
         found = [line for line in examine(level, LAYOUT).failures

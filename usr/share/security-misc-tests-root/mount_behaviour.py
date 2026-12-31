@@ -88,12 +88,22 @@ UNKNOWN = (True, True, 3)
 PREFIX = '.dm-mount-behaviour.'
 
 
+def mounted_folders():
+    """(folder, options) of each mount. os.path.ismount() misses a bind mount within one
+    filesystem."""
+    with open('/proc/self/mounts', encoding='utf-8', errors='surrogateescape') as handle:
+        fields = [line.split(' ') for line in handle]
+    ## The kernel writes a space as \040.
+    return [(re.sub(r'\\([0-7]{3})', lambda octal: chr(int(octal[1], 8)), field[1]),
+             field[3].split(',')) for field in fields]
+
+
 def policy_for(qubes):
     policy = {**POLICY, **EXEC_KEPT}
     if qubes:
         policy.update({**QUBES_POLICY, **QUBES_EXEC_KEPT})
         ## An ordinary folder of /usr in a template.
-        if not os.path.ismount('/usr/local'):
+        if not any(folder == '/usr/local' for folder, _ in mounted_folders()):
             del policy['/usr/local']
     return policy
 
@@ -162,17 +172,9 @@ def plant_and_use(folder, uid):
 
 
 def writable_mounts(roots):
-    mounts = set()
-    with open('/proc/self/mounts', encoding='utf-8', errors='surrogateescape') as handle:
-        for line in handle:
-            _, folder, _, options, _ = line.split(' ', 4)
-            ## The kernel writes a space as \040.
-            folder = re.sub(r'\\([0-7]{3})', lambda octal: chr(int(octal[1], 8)), folder)
-            if ('rw' in options.split(',') and os.path.isdir(folder)
-                    and in_roots(folder, roots)
-                    and not any(below(folder, skip) for skip in FLAGS_ONLY)):
-                mounts.add(folder)
-    return mounts
+    return {folder for folder, options in mounted_folders()
+            if 'rw' in options and os.path.isdir(folder) and in_roots(folder, roots)
+            and not any(below(folder, skip) for skip in FLAGS_ONLY)}
 
 
 def use_as_account(roots):
@@ -267,7 +269,14 @@ def check_planted(report, level, uid, roots, qubes):
             report.notes.append('%s: container storage, not tested' % folder)
             continue
         try:
-            used = plant_and_use(folder, uid)
+            if os.stat(folder).st_uid != 0:
+                ## Its owner could move away a setuid-root program planted here.
+                flags = os.statvfs(folder).f_flag
+                used = (not flags & os.ST_NOEXEC, not flags & os.ST_NOSUID,
+                        not flags & os.ST_NODEV)
+                report.notes.append('%s: belongs to an account, only mount options read' % folder)
+            else:
+                used = plant_and_use(folder, uid)
         except OSError as error:
             report.notes.append('%s: NOT TESTED, %s' % (folder, error.strerror))
             continue

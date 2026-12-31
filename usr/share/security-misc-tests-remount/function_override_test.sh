@@ -144,7 +144,7 @@ opt_line="$(printf '%s\n' "${log}" | grep -F -- " ${mp_opt}")" || fail "no opt-o
 assert_contains 'opt override hardens' "${opt_line}" 'nosuid,nodev,noexec,ro'
 
 srv_line="$(printf '%s\n' "${log}" | grep -F -- " ${mp_srv}")" || fail "no srv-override mount recorded."
-assert_contains 'srv override relaxes' "${srv_line}" "remount,nosuid ${mp_srv}"
+assert_contains 'srv override relaxes' "${srv_line}" "remount,nosuid --target ${mp_srv}"
 assert_absent 'srv override dropped nodev' "${srv_line}" 'nodev'
 
 etc_line="$(printf '%s\n' "${log}" | grep -- ' /etc$')" || fail "no /etc mount recorded."

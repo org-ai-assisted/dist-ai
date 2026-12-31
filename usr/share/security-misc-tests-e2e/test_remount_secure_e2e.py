@@ -208,7 +208,7 @@ class RemountSecureE2E(unittest.TestCase):
             check=False)
         result = mount_behaviour.account_result(session)
         self.assertIn('/home/' + user, result)
-        if os.path.isdir('/rw/home/' + user):
+        if QUBES and os.path.isdir('/rw/home/' + user):
             self.assertIn('/rw/home/' + user, result)
         mount_behaviour.check_account(report, self.level, result, QUBES)
         for note in report.notes:
