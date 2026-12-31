@@ -2381,15 +2381,12 @@ rt_local_repo_source_sha() {
    content="$(sudo -u "${user}" -- timeout --kill-after=10 10 head --bytes=4096 -- "${folder}/dm-source-state" 2>/dev/null)" || return 0
    ## dm-source-state's first line is 'Source-Commit: <sha>' (sign-and-tag), or
    ## 'Source-Commit: unrecorded' when the build did not record it. Extract the VALUE
-   ## (publishing the whole label line would be an invalid commit id); the unrecorded
-   ## sentinel -> empty (honest "").
+   ## (publishing the whole label line would be an invalid commit id). Only a full commit id is
+   ## published: the builder can write any text there. Else, 'unrecorded' too, empty (honest "").
    line="${content%%$'\n'*}"
-   case "${line}" in
-      'Source-Commit: '*)
-         sha="${line#Source-Commit: }"
-         [ "${sha}" = 'unrecorded' ] && sha=''
-         ;;
-   esac
+   if [[ "${line}" =~ ^'Source-Commit: '([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+      sha="${BASH_REMATCH[1]}"
+   fi
    printf '%s' "${sha}"
 }
 
@@ -2441,7 +2438,7 @@ rt_local_repo_chain() {
 ## derivative becoming resident mid-test cannot slip into either the generation or the provenance
 ## while the guest never enabled it. Falls back to a fresh resolve.
 rt_build_local_repo_snapshot() {
-   local deriv="$1" chain="${2:-}" member repo_path pkgs_file content src_sha one awk_out pkgs_json obj ids=""
+   local deriv="$1" chain="${2:-}" member repo_path pkgs_file owner content src_sha one awk_out pkgs_json obj ids=""
    local -a objs=()
    rt_lr_snapshot_gen=""
    rt_lr_snapshot_json=""
@@ -2456,7 +2453,10 @@ rt_build_local_repo_snapshot() {
          return 0
       fi
       ## ONE read: both the generation sha and the provenance package list derive from THIS content.
-      content="$(cat -- "${pkgs_file}")" || return 1
+      ## The owner of the store reads it, with limits, for the same reason as dm-source-state. Not the
+      ## owner of the index: a symlink would choose that one.
+      owner="$(stat -c '%u' -- "${repo_path%/aptrepo_local/*}")" || return 1
+      content="$(sudo -u "#${owner}" -- timeout --kill-after=10 60 head --bytes=67108864 -- "${pkgs_file}")" || return 1
       one="$(printf '%s' "${content}" | sha256sum | awk '{print $1}')" || return 1
       ids="${ids}${one}"
       awk_out="$(printf '%s' "${content}" | awk '/^Package: /{p=$2} /^Version: /{if(p!=""){print p"="$2; p=""}}')" || return 1

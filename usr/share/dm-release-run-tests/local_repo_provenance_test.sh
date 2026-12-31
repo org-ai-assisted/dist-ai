@@ -79,7 +79,7 @@ EOF
 ## Build/admin source home: a dm-source-state file (no git repo) -> sourceSha = its first line.
 src_home="${work}/srchome"
 mkdir --parents -- "${src_home}/derivative-binary"
-printf '%s\n' 'Source-Commit: deadbeefcafe1234' > "${src_home}/derivative-binary/dm-source-state"
+printf '%s\n' 'Source-Commit: deadbeefcafe1234deadbeefcafe1234deadbeef' > "${src_home}/derivative-binary/dm-source-state"
 
 ## Recorders.
 pair_argv="${work}/pair.argv"
@@ -209,7 +209,7 @@ check "localRepo whonix repoPath = the dm-shared-apt-repo repo dir" \
 check "localRepo kicksecure repoPath = the kicksecure fixture repo dir" \
    "$([ "$(jq -r '.[] | select(.derivative=="kicksecure") | .repoPath' -- "${prov_file}" 2>/dev/null)" = "${ks_repo_dir}" ] && printf '%s' true || printf '%s' false)"
 check "localRepo sourceSha = dm-source-state first line (both members)" \
-   "$([ "$(jq -r '[.[].sourceSha] | unique | .[0]' -- "${prov_file}" 2>/dev/null)" = 'deadbeefcafe1234' ] && printf '%s' true || printf '%s' false)"
+   "$([ "$(jq -r '[.[].sourceSha] | unique | .[0]' -- "${prov_file}" 2>/dev/null)" = 'deadbeefcafe1234deadbeefcafe1234deadbeef' ] && printf '%s' true || printf '%s' false)"
 check "localRepo whonix packages carry anon-apps-config=7:18.1-1" \
    "$(jq -e '.[] | select(.derivative=="whonix") | .packages | index("anon-apps-config=7:18.1-1")' -- "${prov_file}" >/dev/null 2>&1 && printf '%s' true || printf '%s' false)"
 check "localRepo whonix packages carry whonix-gw-network-conf=3:18.2-1" \
@@ -254,19 +254,24 @@ check "no --local-repo: NO provenance block forwarded" \
 ## moved after the build no longer matches the packages in the local repo.
 g_home="${work}/ghome"
 mkdir --parents -- "${g_home}/derivative-binary" "${g_home}/derivative-maker"
-printf '%s\n' 'Source-Commit: buildtimesha0000' > "${g_home}/derivative-binary/dm-source-state"
+printf '%s\n' 'Source-Commit: b111d71e5a00000000000000000000000000beef' > "${g_home}/derivative-binary/dm-source-state"
 git -C "${g_home}/derivative-maker" init --quiet
 git -C "${g_home}/derivative-maker" -c user.email=t@t -c user.name=t commit --quiet --allow-empty -m x
 # shellcheck disable=SC2034  ## read as a global by the sourced rt_local_repo_build_folder
 DM_SOURCE_HOME="${g_home}"
 g_sha="$(rt_local_repo_source_sha)"
 check "G: sourceSha is the build-time dm-source-state value, not the live git HEAD or the label line" \
-   "$([ "${g_sha}" = 'buildtimesha0000' ] && printf '%s' true || printf '%s' false)" "${g_sha}"
+   "$([ "${g_sha}" = 'b111d71e5a00000000000000000000000000beef' ] && printf '%s' true || printf '%s' false)" "${g_sha}"
 ## 'Source-Commit: unrecorded' -> honest empty sha (never the sentinel label).
 printf '%s\n' 'Source-Commit: unrecorded' > "${g_home}/derivative-binary/dm-source-state"
 unrec_sha="$(rt_local_repo_source_sha)"
 check "G: an unrecorded source commit yields an empty sha" \
    "$([ -z "${unrec_sha}" ] && printf '%s' true || printf '%s' false)" "${unrec_sha}"
+## The builder can write any text there, and the value is published.
+printf '%s\n' 'Source-Commit: b111d71e5a00000000000000000000000000beef <b>text</b>' > "${g_home}/derivative-binary/dm-source-state"
+text_sha="$(rt_local_repo_source_sha)"
+check "G: a value that is not a commit id yields an empty sha" \
+   "$([ -z "${text_sha}" ] && printf '%s' true || printf '%s' false)" "${text_sha}"
 ## The sha must come from the user AND slot of the repo, never from another build.
 folder_of() (
    ## Read as globals by the sourced rt_local_repo_build_folder; the subshell keeps those of the test.
@@ -473,6 +478,17 @@ check "single-read: provenance lists the kicksecure version from that one read" 
    "$(grep --quiet --fixed-strings -- 'security-misc=3:18.3-1' <<< "${sr_json}" && printf '%s' true || printf '%s' false)"
 check "single-read: provenance lists the whonix version from that one read" \
    "$(grep --quiet --fixed-strings -- 'whonix-gw-network-conf=3:18.2-1' <<< "${sr_json}" && printf '%s' true || printf '%s' false)"
+
+## The owner of the store can swap an index for a symlink or a pipe: root must not be the reader.
+(
+   # shellcheck disable=SC2317  ## invoked indirectly by rt_build_local_repo_snapshot
+   sudo() { printf '%s\n' "sudo $*" >> "${work}/index-readers"; }
+   rt_build_local_repo_snapshot whonix 'whonix'
+)
+check "the owner of the store reads the Packages index, with limits" \
+   "$(grep --quiet --line-regexp --fixed-strings -- \
+      "sudo -u #$(id --user) -- timeout --kill-after=10 60 head --bytes=67108864 -- ${pkgs_dir}/Packages" "${work}/index-readers" \
+      && printf '%s' true || printf '%s' false)" "$(cat -- "${work}/index-readers" 2>&1 || true)"
 
 ## --- the folder of the repo is mandatory: this runs as root, often without SUDO_USER, and would
 ## otherwise take the empty folder of root ---
