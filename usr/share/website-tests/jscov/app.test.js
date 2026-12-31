@@ -256,6 +256,9 @@ test("copy hint: closes when its button is hidden, or it shows again with the ne
   watching().cb([{ isIntersecting: true }, { isIntersecting: false }]);
   assert.equal(tip.__popoverOpen, false);
   assert.equal(watching(), undefined, "watches again only from the next opening");
+  fire("mouseenter");
+  watching().cb([{ isIntersecting: false }]);
+  assert.equal(tip.__popoverOpen, false, "closes the second time too");
 });
 
 test("copy hint: closes on leave, scroll and resize, and stays after a copy until its timer ends", (t) => {
@@ -423,7 +426,8 @@ test("per-heading share: tap/click toggles a persistent .share-open; outside pre
   click();
   assert.ok(tip.classList.contains("share-open"), "reopened again");
   w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  assert.ok(!tip.classList.contains("share-open"), "Escape closes the menu");});
+  assert.ok(!tip.classList.contains("share-open"), "Escape closes the menu");
+});
 
 test("per-heading share: a 2nd tap with the trigger FOCUSED closes it (blur releases :focus-within) + aria-expanded tracks", () => {
   // The per-heading trigger is a <button>. On touch a tap leaves it focused, and .menu-wrapper is
