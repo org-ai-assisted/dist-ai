@@ -2371,7 +2371,8 @@ rt_local_repo_build_folder() {
 ## to a newer commit. No build-time state -> empty (recorded honestly as "", never a guessed sha).
 ##
 ## The builder owns the file and can swap it for a symlink or a pipe, so the BUILDER reads it, with
-## limits: root would publish the target, or hang.
+## limits: root would publish the target, or hang. The builder can still stop the 'timeout' process.
+## Threat model C (developer-meta-files, agents/security.md): out of scope, it gives no new rights.
 rt_local_repo_source_sha() {
    local folder user content line sha=''
    folder="$(rt_local_repo_build_folder)"
@@ -2434,11 +2435,12 @@ rt_local_repo_chain() {
 ## on an ordinary error, so an exit code could not distinguish a tool failure from the benign omit.
 ## NOTE: the caller runs this on the LHS of `|| rc=$?`, which DISABLES errexit throughout the body --
 ## so every tool step is explicitly guarded with `|| return 1`; do NOT rely on errexit here.
-## chain (optional $2): the membership the caller already resolved + is DELIVERING -- reuse it so a
+## $1: the account that runs the VMs, $2: the derivative.
+## chain (optional $3): the membership the caller already resolved + is DELIVERING -- reuse it so a
 ## derivative becoming resident mid-test cannot slip into either the generation or the provenance
 ## while the guest never enabled it. Falls back to a fresh resolve.
 rt_build_local_repo_snapshot() {
-   local deriv="$1" chain="${2:-}" member repo_path pkgs_file owner content src_sha one awk_out pkgs_json obj ids=""
+   local account="$1" deriv="$2" chain="${3:-}" member repo_path pkgs_file content src_sha one awk_out pkgs_json obj ids=""
    local -a objs=()
    rt_lr_snapshot_gen=""
    rt_lr_snapshot_json=""
@@ -2453,10 +2455,12 @@ rt_build_local_repo_snapshot() {
          return 0
       fi
       ## ONE read: both the generation sha and the provenance package list derive from THIS content.
-      ## The owner of the store reads it, with limits, for the same reason as dm-source-state. Not the
-      ## owner of the index: a symlink would choose that one.
-      owner="$(stat -c '%u' -- "${repo_path%/aptrepo_local/*}")" || return 1
-      content="$(sudo -u "#${owner}" -- timeout --kill-after=10 60 head --bytes=67108864 -- "${pkgs_file}")" || return 1
+      ## The owner of the repo can swap the file for a symlink or a pipe, so not root reads it, but the
+      ## account that shares the repo with the VM. Not the owner as 'stat' reports it: a symlink in the
+      ## path chooses that one.
+      content="$(sudo -u "${account}" -- timeout --kill-after=10 60 head --bytes=67108864 -- "${pkgs_file}")" || return 1
+      ## Cut off at the limit: the package list would be wrong. A bit lower, '$()' drops newlines.
+      [ "$(wc --bytes <<< "${content}")" -lt 67000000 ] || return 1
       one="$(printf '%s' "${content}" | sha256sum | awk '{print $1}')" || return 1
       ids="${ids}${one}"
       awk_out="$(printf '%s' "${content}" | awk '/^Package: /{p=$2} /^Version: /{if(p!=""){print p"="$2; p=""}}')" || return 1
@@ -2554,7 +2558,7 @@ rt_lane_whonix_inst() {
    ## failure would collapse to an empty gen and be swallowed as the benign omit below.
    local rt_local_repo_gen="" rt_local_repo_gen_rc=0
    if [ -n "${local_repo}" ]; then
-      rt_build_local_repo_snapshot "${local_repo}" "${lr_chain}" || rt_local_repo_gen_rc=$?
+      rt_build_local_repo_snapshot "${account}" "${local_repo}" "${lr_chain}" || rt_local_repo_gen_rc=$?
       rt_local_repo_gen="${rt_lr_snapshot_gen}"
       ## Expose the local Debian mirror under this repo's share tree (ROOT bind-mount, ro+nosymfollow)
       ## BEFORE the account-run lane attaches + boots, so the WS can source the Debian base locally
@@ -2612,7 +2616,7 @@ rt_lane_whonix_inst() {
       ##    publish INCONCLUSIVE, never a published-repo masquerade. A missing/empty localRepo block
       ##    otherwise reads as a published run, so a tool failure must NOT be swallowed as the benign omit.
       local snap_rc=0
-      rt_build_local_repo_snapshot "${local_repo}" "${lr_chain}" || snap_rc=$?
+      rt_build_local_repo_snapshot "${account}" "${local_repo}" "${lr_chain}" || snap_rc=$?
       if [ "${rt_local_repo_gen_rc}" -eq 0 ] && [ "${snap_rc}" -eq 0 ] \
          && [ -n "${rt_local_repo_gen}" ] && [ -n "${rt_lr_snapshot_gen}" ] \
          && [ "${rt_local_repo_gen}" = "${rt_lr_snapshot_gen}" ]; then

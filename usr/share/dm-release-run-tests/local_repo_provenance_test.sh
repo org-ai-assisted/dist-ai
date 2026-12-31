@@ -467,7 +467,7 @@ Version: 3:18.2-1
 Architecture: all
 EOF
 sr_expected_gen="$(printf '%s' "$(cat -- "${ks_pkgs_dir}/Packages")" | sha256sum | awk '{print $1}')$(printf '%s' "$(cat -- "${pkgs_dir}/Packages")" | sha256sum | awk '{print $1}')"
-rt_build_local_repo_snapshot whonix 'kicksecure whonix'
+rt_build_local_repo_snapshot vm-account whonix 'kicksecure whonix'
 # shellcheck disable=SC2154  ## set as a global by the sourced rt_build_local_repo_snapshot
 sr_gen="${rt_lr_snapshot_gen}"
 # shellcheck disable=SC2154  ## set as a global by the sourced rt_build_local_repo_snapshot
@@ -479,16 +479,23 @@ check "single-read: provenance lists the kicksecure version from that one read" 
 check "single-read: provenance lists the whonix version from that one read" \
    "$(grep --quiet --fixed-strings -- 'whonix-gw-network-conf=3:18.2-1' <<< "${sr_json}" && printf '%s' true || printf '%s' false)"
 
-## The owner of the store can swap an index for a symlink or a pipe: root must not be the reader.
+## The owner of the repo can swap an index for a symlink or a pipe: root must not be the reader.
 (
    # shellcheck disable=SC2317  ## invoked indirectly by rt_build_local_repo_snapshot
    sudo() { printf '%s\n' "sudo $*" >> "${work}/index-readers"; }
-   rt_build_local_repo_snapshot whonix 'whonix'
+   rt_build_local_repo_snapshot vm-account whonix 'whonix'
 )
-check "the owner of the store reads the Packages index, with limits" \
+check "the account of the VMs reads the Packages index, with limits" \
    "$(grep --quiet --line-regexp --fixed-strings -- \
-      "sudo -u #$(id --user) -- timeout --kill-after=10 60 head --bytes=67108864 -- ${pkgs_dir}/Packages" "${work}/index-readers" \
+      "sudo -u vm-account -- timeout --kill-after=10 60 head --bytes=67108864 -- ${pkgs_dir}/Packages" "${work}/index-readers" \
       && printf '%s' true || printf '%s' false)" "$(cat -- "${work}/index-readers" 2>&1 || true)"
+
+## An index above the size limit is cut off: never publish that package list.
+head --bytes=67108865 /dev/zero | tr '\0' 'x' >> "${pkgs_dir}/Packages"
+big_rc=0
+rt_build_local_repo_snapshot vm-account whonix 'whonix' || big_rc=$?
+check "an index above the size limit is an error" \
+   "$([ "${big_rc}" = '1' ] && [ -z "${rt_lr_snapshot_json}" ] && printf '%s' true || printf '%s' false)" "${big_rc}"
 
 ## --- the folder of the repo is mandatory: this runs as root, often without SUDO_USER, and would
 ## otherwise take the empty folder of root ---
