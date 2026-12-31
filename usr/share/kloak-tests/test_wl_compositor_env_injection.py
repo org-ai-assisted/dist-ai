@@ -39,6 +39,8 @@ redirected; the runtime directories and sockets are genuine on-disk objects.
 import os
 import shutil
 import socket
+import subprocess
+import sys
 import tempfile
 import types
 import importlib.util
@@ -53,6 +55,7 @@ FIND_WL_COMPOSITOR_REL = "usr/libexec/kloak/find_wl_compositor"
 COMPOSITOR_COMM = "labwc"
 ACTIVE_VT = 1
 COMPOSITOR_PID = "4242"
+SECOND_COMPOSITOR_PID = "4343"
 ## The compositor's kernel owner uid, reported by the fake /proc/<pid>.st_uid. Chosen to be
 ## neither 0 (so a root test run is still correct) nor the test-runner uid (so a scanner that
 ## used os.getuid() in place of st_uid derives the wrong /run/user/<uid> and fails).
@@ -140,24 +143,14 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         finally:
             os.chdir(cwd)
 
-    def _run_scan(self, *, environ_xdg=None, socket_pid=COMPOSITOR_PID):
-        """
-        Drive the REAL scan() against one compositor on the active VT owned by COMPOSITOR_UID.
-
-        environ_xdg: XDG_RUNTIME_DIR in the compositor's environ, as bytes (None: not set).
-        socket_pid: the pid that SO_PEERCRED reports for every socket.
-
-        Returns the decoded EnvironmentFile, or None if scan() wrote nothing.
-        """
-        out_path = os.path.join(self.base, "kloak_wl_compositor_data")
-
+    @staticmethod
+    def _make_fake_proc(proc_root: str, pid: str, environ_xdg):
         ## Fake /proc/<pid> for one compositor on the active VT.
-        proc_root = os.path.join(self.base, "proc")
-        pid_dir = os.path.join(proc_root, COMPOSITOR_PID)
+        pid_dir = os.path.join(proc_root, pid)
         os.makedirs(pid_dir)
         tty_nr = _linux_tty_nr(4, ACTIVE_VT)
         _RealPath(pid_dir, "stat").write_text(
-            f"{COMPOSITOR_PID} ({COMPOSITOR_COMM}) S 1 1 1 {tty_nr} 0 0 0\n",
+            f"{pid} ({COMPOSITOR_COMM}) S 1 1 1 {tty_nr} 0 0 0\n",
             encoding="ascii",
         )
         _RealPath(pid_dir, "comm").write_text(
@@ -167,6 +160,27 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         if environ_xdg is not None:
             environ += b"XDG_RUNTIME_DIR=" + environ_xdg + b"\0"
         _RealPath(pid_dir, "environ").write_bytes(environ)
+
+    def _run_scan(
+        self, *, environ_xdg=None, second_environ_xdg=None, socket_pid=COMPOSITOR_PID
+    ):
+        """
+        Drive the REAL scan() against a compositor on the active VT owned by COMPOSITOR_UID.
+
+        environ_xdg: XDG_RUNTIME_DIR in the compositor's environ, as bytes (None: not set).
+        second_environ_xdg: the same for a second compositor (None: no second compositor).
+        socket_pid: the pid that SO_PEERCRED reports for every socket.
+
+        Returns the decoded EnvironmentFile, or None if scan() wrote nothing.
+        """
+        out_path = os.path.join(self.base, "kloak_wl_compositor_data")
+
+        proc_root = os.path.join(self.base, "proc")
+        self._make_fake_proc(proc_root, COMPOSITOR_PID, environ_xdg)
+        if second_environ_xdg is not None:
+            self._make_fake_proc(
+                proc_root, SECOND_COMPOSITOR_PID, second_environ_xdg
+            )
 
         def fake_path(*args):
             ## Redirect /proc (fake tree), the exact /proc/<pid> (controlled owner uid), and the
@@ -183,6 +197,15 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
                     return _RealPath(self.fallback_dir)
             return _RealPath(*args)
 
+        def fake_query_sock_pid(sock_path):
+            ## Like the real one, no pid for a path that has no socket.
+            directory, name = os.path.split(sock_path)
+            if directory == f"/run/user/{COMPOSITOR_UID}":
+                directory = self.fallback_dir
+            if not _RealPath(directory, name).is_socket():
+                return None
+            return socket_pid
+
         fake_subprocess = types.SimpleNamespace(
             run=lambda *a, **k: types.SimpleNamespace(stdout=f"{ACTIVE_VT}\n")
         )
@@ -192,7 +215,7 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         ), mock.patch.object(
             self.mod, "subprocess", fake_subprocess
         ), mock.patch.object(
-            self.mod, "query_sock_pid", lambda _sock_path: socket_pid
+            self.mod, "query_sock_pid", fake_query_sock_pid
         ), mock.patch.object(
             self.mod, "kloak_env_save_str", out_path
         ):
@@ -282,6 +305,32 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
             socket_name="wayland-0\\continues",
         )
 
+    def test_socket_name_trailing_space_rejected(self):
+        ## systemd strips it, so kloak would connect to another socket.
+        self._assert_malicious_socket_yields_no_file(socket_name="wayland-0 ")
+
+    def test_malicious_socket_does_not_hide_valid_socket(self):
+        self._bind_socket(self.fallback_dir, "wayland-0\nKLOAK_INJECTED=1")
+        self._bind_socket(self.fallback_dir, "wayland-1")
+        text = self._run_scan()
+        self._assert_written(
+            text,
+            xdg_runtime_dir=f"/run/user/{COMPOSITOR_UID}",
+            wayland_display="wayland-1",
+        )
+
+    def test_malicious_environ_does_not_hide_valid_compositor(self):
+        evil_dir = self._make_dir("evil\nKLOAK_INJECTED=1")
+        self._bind_socket(evil_dir, "wayland-0")
+        valid_dir = self._make_dir("valid")
+        self._bind_socket(valid_dir, "wayland-0")
+        text = self._run_scan(
+            environ_xdg=os.fsencode(evil_dir),
+            second_environ_xdg=os.fsencode(valid_dir),
+            socket_pid=SECOND_COMPOSITOR_PID,
+        )
+        self._assert_written(text, xdg_runtime_dir=valid_dir)
+
     def test_peercred_pid_mismatch_rejected(self):
         ## The socket's listening peer is not one of the active-VT compositors.
         self._bind_socket(self.fallback_dir, "wayland-0")
@@ -299,15 +348,30 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         self._assert_written(text, xdg_runtime_dir=f"/run/user/{COMPOSITOR_UID}")
 
     def test_query_sock_pid_reads_kernel_pid(self):
-        ## Exercise the REAL query_sock_pid (not the mock): it connects to a listening socket and
-        ## reads SO_PEERCRED, which reports the listener's (this process's) kernel pid.
-        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.addCleanup(srv.close)
+        ## Exercise the REAL query_sock_pid (not the mock): it reads SO_PEERCRED, which reports
+        ## the listener. The listener is another process, so its own pid is a wrong answer.
         sock_path = os.path.join(self.base, "wayland-0")
-        srv.bind(sock_path)
-        srv.listen(1)
-        pid = self.mod.query_sock_pid(sock_path)
-        self.assertEqual(pid, str(os.getpid()))
+        listener = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import socket, sys\n"
+                "srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+                "srv.bind(sys.argv[1])\n"
+                "srv.listen(1)\n"
+                "print('ready', flush=True)\n"
+                "sys.stdin.read()\n",
+                sock_path,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        ## Leaving the context closes stdin, which ends the listener, and waits for it.
+        with listener:
+            self.assertEqual(listener.stdout.readline(), "ready\n")
+            pid = self.mod.query_sock_pid(sock_path)
+        self.assertEqual(pid, str(listener.pid))
 
 
 if __name__ == "__main__":
