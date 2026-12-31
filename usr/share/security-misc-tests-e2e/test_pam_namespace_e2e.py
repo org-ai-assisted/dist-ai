@@ -265,6 +265,29 @@ class PamNamespaceE2E(unittest.TestCase):
             if os.path.exists(ELEV_SUDOERS):
                 os.remove(ELEV_SUDOERS)
 
+    def test_8b_sudoedit_editor_gets_the_file(self):
+        """The editor of sudoedit must see the temporary file, which is in the
+        per-account /var/tmp of the caller. Otherwise it opens an empty file
+        and the changes are lost."""
+        user = USERS[0]
+        target = '/etc/zzz-sm-ns-e2e-sudoedit'
+        with open(ELEV_SUDOERS, 'w', encoding='utf-8') as handle:
+            handle.write('%s ALL=(root) NOPASSWD: sudoedit %s\n' % (user, target))
+        os.chmod(ELEV_SUDOERS, 0o440)
+        try:
+            with open(target, 'w', encoding='utf-8') as handle:
+                handle.write('before\n')
+            result = login_sh(
+                user, "SUDO_EDITOR='sed -i s/before/after/' "
+                'sudoedit --non-interactive -- %s' % target)
+            with open(target, encoding='utf-8') as handle:
+                self.assertEqual(handle.read(), 'after\n',
+                                 'sudoedit lost the change: %s' % result.stderr)
+        finally:
+            for path in (ELEV_SUDOERS, target):
+                if os.path.exists(path):
+                    os.remove(path)
+
     def test_9_run_shared_run_user_noexec_in_session(self):
         """Regression (greetd autologin + exec surface). remount-secure leaves /run
         MS_SHARED (stock systemd), so logind's per-login /run/user/<uid> tmpfs
