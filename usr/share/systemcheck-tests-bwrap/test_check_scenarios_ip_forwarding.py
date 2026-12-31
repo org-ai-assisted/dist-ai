@@ -29,7 +29,8 @@ IPV6_INTERFACE = '/proc/sys/net/ipv6/conf/*/force_forwarding'
 class TestIpForwarding(ScenarioTestBase):
     def _run(self, ipv4: str, ipv6: str, ipv6_exists: bool = True,
              ipv4_interface: str = '0', ipv6_interface: str = '0',
-             ipv6_interface_exists: bool = True, vanish: bool = False):
+             ipv6_interface_exists: bool = True, vanish: bool = False,
+             default: str = '0'):
         ## '[' is a builtin: a function of that name shadows it, so that the
         ## result does not depend on the IPv6 support of the test machine.
         ## An unmatched pattern stays as it is, so the stub also answers for the
@@ -42,9 +43,9 @@ class TestIpForwarding(ScenarioTestBase):
             stubs=('declare -A seen\n'
                    f'cat() {{ case "$1" in {IPV4}) echo {ipv4} ;; '
                    f'{IPV6}) echo {ipv6} ;; '
-                   ## Only the real interfaces decide.
-                   '/proc/sys/net/*/conf/all/*|/proc/sys/net/*/conf/default/*) '
-                   'echo 1 ;; '
+                   ## 'all' must not decide.
+                   '/proc/sys/net/*/conf/all/*) echo 1 ;; '
+                   f'/proc/sys/net/*/conf/default/*) echo {default} ;; '
                    f'{IPV4_INTERFACE}) echo {ipv4_interface} ;; '
                    f'{IPV6_INTERFACE}) echo {ipv6_interface} ;; *) command cat "$@" ;; esac; }}\n'
                    f'[() {{ local a=("$@"); if builtin [ "${{a[-2]}}" = "{IPV6}" ] '
@@ -52,7 +53,8 @@ class TestIpForwarding(ScenarioTestBase):
                    f'if builtin [ "${{a[0]}}" = "!" ]; then return {1 - ipv6_rc}; fi; '
                    f'return {ipv6_rc}; fi; '
                    ## The first look finds an interface, the next one does not.
-                   f'if {str(vanish).lower()} && [[ "${{a[-2]}}" = {IPV4_INTERFACE} ]]; then '
+                   f'if {str(vanish).lower()} && [[ "${{a[-2]}}" = {IPV4_INTERFACE} ]] '
+                   '&& builtin [ "${a[-3]}" = "-f" ]; then '
                    'local path="${a[-2]}"; seen[${path}]=$(( ${seen[${path}]:-0} + 1 )); '
                    'if builtin [ "${a[0]}" = "!" ]; then builtin [ "${seen[${path}]}" -gt 1 ]; '
                    'else builtin [ "${seen[${path}]}" -le 1 ]; fi; return; fi; '
@@ -88,9 +90,16 @@ class TestIpForwarding(ScenarioTestBase):
                               ipv6_interface=ipv6)
                 self.assertCleanRun(r)
                 self.assertTrue(r.has_severity('error'))
-                self.assertRegex(r.joined(), f'Detected: <code>[^<]*{name}')
+                self.assertRegex(r.joined(), f'Detected: <code>[^<]*{name}(?!all/)')
                 self.assertIn('CLEANUP 1', r.stdout)
                 self.assertEqual(r.exit_code, '1')
+
+    def test_value_for_new_interfaces_aborts(self) -> None:
+        r = self._run('0', '0', default='1')
+        self.assertCleanRun(r)
+        self.assertIn('conf/default/', r.joined())
+        self.assertTrue(r.has_severity('error'))
+        self.assertEqual(r.exit_code, '1')
 
     def test_removed_interface_is_ignored(self) -> None:
         r = self._run('0', '0', ipv4_interface='1', vanish=True)

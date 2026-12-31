@@ -88,7 +88,7 @@ class TestAnondate(ScenarioTestBase):
         r = self._run('none')
         self.assertEqual([], r.records)
         self.assertIn('tor_consensus_status       : <code>none</code>', r.stdout)
-        self.assertRegex(r.stdout, r'date=.*UTC')
+        self.assertRegex(r.stdout, r'date=\w+ \w+ .* UTC 20\d\d\n')
         self.assertEqual('0', r.exit_code)
 
     def test_wrong_folder_owner_fails(self) -> None:
