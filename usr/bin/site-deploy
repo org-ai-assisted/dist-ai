@@ -211,6 +211,9 @@ if [ "${check_only}" != 'true' ]; then
          && ! git -C "${repo_dir}" merge-base --is-ancestor "${remote_tip}" "${gated_head}" 2>/dev/null; then
       die 1 "${remote}/${gate_branch} (${remote_tip}) is not in this checkout's history: fetch and merge it, then re-run. Refusing to publish."
    fi
+   ## A dry run still runs the global pre-push checks (secrets, workflow files), which take seconds.
+   SITE_DEPLOY_SKIP=1 git -C "${repo_dir}" push --dry-run -- "${remote}" "${gated_head}:refs/heads/${gate_branch}" \
+      || die 1 "the push would be refused, see above. Refusing to publish."
 fi
 
 ## compose_gate_tree: the PUBLISHED parent site with this repo's gated commit at its mount path, which

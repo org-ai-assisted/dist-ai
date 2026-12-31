@@ -67,8 +67,12 @@ push_env="${work}/push.env"
 
 ## git stub: on push, record SITE_DEPLOY_SKIP (presence of the file = a push happened); answer the
 ## branch query; succeed on the is-inside-work-tree probe.
+## A dry-run push pushes nothing: it exits with DRY_RUN_RC, as the pre-push checks would.
 cat > "${bin}/git" <<STUB
 #!/bin/bash
+case "\$*" in
+   *' push --dry-run '*) exit "\${DRY_RUN_RC:-0}" ;;
+esac
 for a in "\$@"; do
    if [ "\$a" = 'push' ]; then
       printf '%s\n' "SITE_DEPLOY_SKIP=\${SITE_DEPLOY_SKIP:-unset}" > "${push_env}"
@@ -181,6 +185,15 @@ out="$(PATH="${bin}:${PATH}" SITE_DEPLOY_WEBSITE_TESTS="${gate}" SITE_DEPLOY_REC
    "${site_deploy}" --repo "${repo_dir}" 2>&1)" && rc=0 || rc="$?"
 check "ambient SITE_DEPLOY_RECORD env does NOT enable the override" "$(refused)" "refused:yes"
 check "ambient SITE_DEPLOY_RECORD env does not push" "$(pushed)" "pushed:no"
+
+## 7. A push that the pre-push checks refuse is reported BEFORE the suite, which takes much longer.
+make_gate 0
+DRY_RUN_RC=1 run_deploy
+check "a push that would be refused refuses" "$(refused)" "refused:yes"
+check "a push that would be refused does not push" "$(pushed)" "pushed:no"
+check "a push that would be refused is reported" "${out}" "the push would be refused"
+suite_started() { [[ "${out}" == *'demo consistency check'* ]] && printf '%s' 'suite:yes' || printf '%s' 'suite:no'; }
+check "a push that would be refused does not start the suite" "$(suite_started)" "suite:no"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]

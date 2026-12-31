@@ -95,6 +95,9 @@ chmod +x -- "${gate}"
 push_argv="${work}/push.argv"
 cat > "${bin}/git" <<STUB
 #!/bin/bash
+case "\$*" in
+   *' push --dry-run '*) exit 0 ;;
+esac
 for a in "\$@"; do
    if [ "\$a" = 'push' ]; then
       printf '%s\n' "\$*" > "${push_argv}"
@@ -195,6 +198,9 @@ head_calls="${work}/head.calls"
 true > "${head_calls}"
 cat > "${bin}/git" <<STUB
 #!/bin/bash
+case "\$*" in
+   *' push --dry-run '*) exit 0 ;;
+esac
 for a in "\$@"; do
    if [ "\$a" = 'push' ]; then
       printf '%s\n' "\$*" > "${push_argv}"
