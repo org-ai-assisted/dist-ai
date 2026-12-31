@@ -206,8 +206,14 @@ expose_cache() {
    ## reports the shadowed lower mount, a suffix compare over-matches, and an EBUSY umount is easy to
    ## mis-handle). Bind if not yet mounted, then ALWAYS (re)assert ro + nosymfollow below.
    if ! mountpoint --quiet -- "${cache_mount}" 2>/dev/null; then
-      mkdir --parents -- "${cache_mount}"
-      sudo mount --bind -- "${mirror_dir}" "${cache_mount}"
+      ## The owner of the repo folder can swap in a symlink after the check above. So mount from
+      ## inside the checked folder, and with '--no-canonicalize', which refuses a symlink as target.
+      (
+         cd -- "${repo_parent}"
+         [ "$(pwd -P)" = "${repo_parent}" ] || die 1 "repo folder '${repo_parent}' is not a real path; refusing to mount there"
+         mkdir --parents -- "${cache_mount##*/}"
+         sudo mount --no-canonicalize --bind -- "${mirror_dir}" "${cache_mount##*/}"
+      ) || die 1 "cannot mount ${mirror_dir} on ${cache_mount}"
    fi
    ## ALWAYS (re)assert ro + nosymfollow, even when already a mountpoint: a plain '--bind' is
    ## read-write, and an earlier run interrupted between the bind and this remount could have left

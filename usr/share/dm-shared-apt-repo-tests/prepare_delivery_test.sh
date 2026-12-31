@@ -113,7 +113,7 @@ fi
 
 ## --- expose mounts as root: never on the target of a symlink ---------------------
 mkdir --parents -- "${tmp}/mirror" "${tmp}/bin" "${tmp}/victim"
-printf '%s\n' '#!/bin/bash' "printf '%s\\n' \"\$*\" >> '${tmp}/sudo.log'" > "${tmp}/bin/sudo"
+printf '%s\n' '#!/bin/bash' "printf '%s\\n' \"\$* in \${PWD}\" >> '${tmp}/sudo.log'" > "${tmp}/bin/sudo"
 chmod +x -- "${tmp}/bin/sudo"
 run_expose() {
    local rc=0
@@ -131,8 +131,10 @@ else
 fi
 unlink -- "${tmp}/base/aptcache"
 rc="$(run_expose)"
-if [ "${rc}" = 0 ] && grep --quiet --fixed-strings -- "mount --bind -- ${tmp}/mirror ${tmp}/base/aptcache" "${tmp}/sudo.log"; then
-   ok "expose mounts on a real folder"
+## Relative and not canonicalized: else a symlink swapped in after the check is followed.
+if [ "${rc}" = 0 ] && grep --quiet --line-regexp --fixed-strings -- \
+   "mount --no-canonicalize --bind -- ${tmp}/mirror aptcache in ${tmp}/base" "${tmp}/sudo.log"; then
+   ok "expose mounts on a real folder, without following a late symlink"
 else
    bad "expose on a real folder: rc=${rc}, $(cat -- "${tmp}/out.log")"
 fi
