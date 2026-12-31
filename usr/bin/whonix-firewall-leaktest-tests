@@ -93,6 +93,13 @@ WHONIX_FIREWALL_RULESETS="$(mktemp --directory)"
 export WHONIX_FIREWALL_RULESETS
 # shellcheck disable=SC2317  # invoked by the EXIT trap
 cleanup() {
+   local pids=()
+   mapfile -t pids < <(jobs -p)
+   if [ "${#pids[@]}" -gt 0 ]; then
+      ## Not TERM: 'unshare --fork' ignores it.
+      kill -KILL "${pids[@]}" 2>/dev/null || true
+      wait
+   fi
    safe-rm --recursive --force -- "${WHONIX_FIREWALL_RULESETS}"
 }
 trap cleanup EXIT
@@ -100,9 +107,11 @@ trap cleanup EXIT
 
 ## Own network and own /run/netns per case: the topology uses fixed names, and any other
 ## 'ip netns' user on the machine can mount over /run/netns and hide ours mid-run.
+## Own process namespace: killing unshare ends the whole case. Run it in the background.
 run_isolated() {
+   ## style-ok: R-103 -- the kill in cleanup must hit unshare, not a shell above it
    # shellcheck disable=SC2016  # expanded by the inner bash
-   unshare --net --mount --propagation private -- bash -c '
+   exec unshare --net --mount --propagation private --pid --fork --kill-child --mount-proc -- bash -c '
       set -o errexit
       mkdir --parents -- /run/netns
       mount --types tmpfs tmpfs /run/netns
@@ -113,20 +122,24 @@ run_isolated() {
 max_parallel=8
 results="${WHONIX_FIREWALL_RULESETS}/results"
 mkdir -- "${results}"
-running=0
+declare -A names=() codes=()
+## Wait until one case ends.
+reap() {
+   local pid='' rc=0
+   wait -n -p pid || rc="$?"
+   codes["${names["${pid}"]}"]="${rc}"
+   unset "names[${pid}]"
+}
 for case_script in "${case_scripts[@]}"; do
-   if [ "${running}" -ge "${max_parallel}" ]; then
-      wait -n || true
-      running=$(( running - 1 ))
+   if [ "${#names[@]}" -ge "${max_parallel}" ]; then
+      reap
    fi
-   (
-      case_rc=0
-      run_isolated "${case_script}" "$@" > "${results}/${case_script##*/}.log" 2>&1 || case_rc=$?
-      printf '%s\n' "${case_rc}" > "${results}/${case_script##*/}.rc"
-   ) &
-   running=$(( running + 1 ))
+   run_isolated "${case_script}" "$@" > "${results}/${case_script##*/}.log" 2>&1 &
+   names["$!"]="${case_script##*/}"
 done
-wait
+while [ "${#names[@]}" -gt 0 ]; do
+   reap
+done
 
 failed=0
 skipped=0
@@ -134,11 +147,7 @@ env_unmet=0
 for case_script in "${case_scripts[@]}"; do
    printf '%s\n' "== ${case_script##*/} =="
    cat -- "${results}/${case_script##*/}.log"
-   ## No result file: the case was killed.
-   case_rc=1
-   if [ -s "${results}/${case_script##*/}.rc" ]; then
-      case_rc="$(cat -- "${results}/${case_script##*/}.rc")"
-   fi
+   case_rc="${codes["${case_script##*/}"]}"
    if [ "${case_rc}" -eq 77 ]; then
       skipped=$(( skipped + 1 ))
    elif [ "${case_rc}" -eq 78 ]; then
