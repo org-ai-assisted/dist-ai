@@ -75,6 +75,9 @@ cat > "${work_dir}/profile" <<'PROFILE'
 if [ -z "$NOT_SET_ANYWHERE" ]; then
   export XDG_CONFIG_DIRS="/from-profile${XDG_CONFIG_DIRS:+:${XDG_CONFIG_DIRS}}"
 fi
+case ":${PATH}:" in
+  *:.:*) export XDG_CONFIG_DIRS="/current-directory-in-path" ;;
+esac
 export PATH="/from-profile:${PATH}"
 set --
 PROFILE
