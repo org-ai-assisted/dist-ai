@@ -149,13 +149,13 @@ if grep --quiet --fixed-strings -- '--local-repo whonix' "${lanes}"; then fail "
 
 # --- E: the lane runs as root and cannot find the user who built the repo: without the folder it
 #     would test the wrong repo hours later. Refuse before any lane is dispatched. ---
-for args_s in '--local-repo whonix' '--local-repo-base /srv/derivative-maker/alice'; do
+for args_s in '--local-repo whonix' '--local-repo-base /srv/derivative-maker/alice' '--local-repo whonix --local-repo-base relative/path'; do
    reset
    rc=0
    read -r -a args_a <<< "${args_s}"
    SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" --no-publish "${args_a[@]}" 'whonix cli --lane inst --version 18' >/dev/null 2>&1 || rc=$?
-   want "${rc}" 64 "'${args_s}' alone is a usage error"
-   if [ -s "${lanes}" ]; then fail "'${args_s}' alone dispatched a lane"; else pass "'${args_s}' alone dispatches no lane"; fi
+   want "${rc}" 64 "'${args_s}' is a usage error"
+   if [ -s "${lanes}" ]; then fail "'${args_s}' dispatched a lane"; else pass "'${args_s}' dispatches no lane"; fi
 done
 
 # --- no lanes: usage error ---

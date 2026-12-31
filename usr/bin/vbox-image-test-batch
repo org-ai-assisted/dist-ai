@@ -150,8 +150,8 @@ while [ "$#" -ge 1 ]; do
       --local-repo-base)
          [ "$#" -ge 2 ] || { printf '%s\n' "${me}: --local-repo-base needs a folder" >&2; exit 64; }
          case "$2" in
-            *[[:space:]]*)
-               printf '%s\n' "${me}: --local-repo-base must not contain whitespace" >&2
+            *[[:space:]]* | [!/]* | '')
+               printf '%s\n' "${me}: --local-repo-base must be an absolute path without whitespace, got '$2'" >&2
                exit 64
                ;;
          esac

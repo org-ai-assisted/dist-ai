@@ -222,7 +222,7 @@ vs_normalize() {
       s/(SOURCE_DATE_EPOCH=")[0-9]+/\1@EPOCH@/g
       s/(host_architecture=")[^"]*/\1@ARCH@/g
       s/(user_name=")[^"]*/\1@USER@/g
-      s,(local_apt_repository_base="/srv/derivative-maker/)[^"/]*,\1@USER@,g
+      s,(local_apt_repository_base="/srv/derivative-maker/)[^"/]+,\1@USER@,g
       s/(own_filename=")[^"]*/\1@OWN_FILENAME@/g
       s/[[:space:]]+$//
    '

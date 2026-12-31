@@ -197,6 +197,9 @@ expose_cache() {
       printf '%s\n' "${me}: no Debian mirror at ${mirror_dir}; Debian base stays on its configured sources (ok)"
       return 0
    fi
+   ## 'mount' follows a symlink, and the owner of the repo folder can put one there.
+   [ "$(realpath --canonicalize-missing -- "${cache_mount}")" = "${cache_mount}" ] \
+      || die 1 "mount target '${cache_mount}' is not a real path (a symlink?); refusing to mount there"
    ## mirror_dir is a FIXED path (/srv/debian-mirror) and cache_mount is PER-SLOT, so a given
    ## cache_mount is only ever bound to this one source -- there is no override-change / wrong-source
    ## case to guard here (a findmnt source-check is both unnecessary and hard to get right: --first-only

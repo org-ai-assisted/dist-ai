@@ -111,6 +111,32 @@ else
    bad "prepare succeeded with an unreadable sources lib -- delivery silently skipped"
 fi
 
+## --- expose mounts as root: never on the target of a symlink ---------------------
+mkdir --parents -- "${tmp}/mirror" "${tmp}/bin" "${tmp}/victim"
+printf '%s\n' '#!/bin/bash' "printf '%s\\n' \"\$*\" >> '${tmp}/sudo.log'" > "${tmp}/bin/sudo"
+chmod +x -- "${tmp}/bin/sudo"
+run_expose() {
+   local rc=0
+   true > "${tmp}/sudo.log"
+   env PATH="${tmp}/bin:${PATH}" LOCAL_APT_REPOSITORY_BASE="${tmp}/base" DEBIAN_MIRROR_DIR="${tmp}/mirror" \
+      "${subject}" expose >"${tmp}/out.log" 2>&1 || rc=$?
+   printf '%s' "${rc}"
+}
+ln --symbolic -- "${tmp}/victim" "${tmp}/base/aptcache"
+rc="$(run_expose)"
+if [ "${rc}" != 0 ] && [ ! -s "${tmp}/sudo.log" ]; then
+   ok "expose refuses a symlink as the mount target"
+else
+   bad "expose with a symlink as the mount target: rc=${rc}, root commands: $(cat -- "${tmp}/sudo.log")"
+fi
+unlink -- "${tmp}/base/aptcache"
+rc="$(run_expose)"
+if [ "${rc}" = 0 ] && grep --quiet --fixed-strings -- "mount --bind -- ${tmp}/mirror ${tmp}/base/aptcache" "${tmp}/sudo.log"; then
+   ok "expose mounts on a real folder"
+else
+   bad "expose on a real folder: rc=${rc}, $(cat -- "${tmp}/out.log")"
+fi
+
 printf '%s\n' '' "${pass_count} pass, ${fail_count} fail"
 [ "${fail_count}" -eq 0 ] || exit 1
 exit 0

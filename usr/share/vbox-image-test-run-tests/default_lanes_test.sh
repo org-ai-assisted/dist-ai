@@ -224,6 +224,14 @@ lr_rc=0
 true > "${args}"
 VIT_ARGS="${args}" "${bin}" --dry-run --local-repo whonix >/dev/null 2>&1 || lr_rc=$?
 want "${lr_rc}" 64 "--local-repo without --local-repo-base rejected (exit 64)"
+for bad_base in '' 'relative/path'; do
+   lr_rc=0
+   VIT_ARGS="${args}" "${bin}" --dry-run --local-repo-base "${bad_base}" --local-repo whonix >/dev/null 2>&1 || lr_rc=$?
+   want "${lr_rc}" 64 "--local-repo-base '${bad_base}' rejected (exit 64)"
+done
+lr_rc=0
+VIT_ARGS="${args}" "${bin}" --dry-run --local-repo-base '' >/dev/null 2>&1 || lr_rc=$?
+want "${lr_rc}" 64 "an empty --local-repo-base alone rejected (exit 64)"
 
 printf '%s\n' "----"
 printf '%s\n' "passed=${pass_count} failed=${fail_count}"

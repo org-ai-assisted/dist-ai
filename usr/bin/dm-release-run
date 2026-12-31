@@ -65,9 +65,8 @@ DM_WHONIX_PAIR="${DM_WHONIX_PAIR:-dm-whonix-pair}"
 ## Delivers + reports the LOCAL apt repo (--local-repo lane). Overridable so a test asserts the
 ## localRepo provenance read with a stubbed `repo-path`.
 DM_SHARED_APT_REPO="${DM_SHARED_APT_REPO:-dm-shared-apt-repo}"
-## Build/admin user's home: holds ~/derivative-maker (git) + ~/derivative-binary (dm-source-state),
-## the source-state anchors the localRepo provenance records. Defaults to the install/build user's
-## home (DIST_INSTALLER_USER); a test seam overrides it to a fixture home.
+## Test seam: the home whose ~/derivative-binary (dm-source-state) anchors the localRepo provenance
+## records. Default: the home of the user in --local-repo-base.
 DM_SOURCE_HOME="${DM_SOURCE_HOME:-}"
 ## Standalone firmware-apply tool, shared with dm-calamares-install. Whonix uses it for BIOS only
 ## (a plain modifyvm, no NVRAM ops); a prebuilt OVA's firmware cannot be re-applied beyond that.
@@ -2344,14 +2343,22 @@ rt_lane_whonix_leak() {
    return "${rt_effective_rc}"
 }
 
-## Resolve the build/admin user's home (holds ~/derivative-maker + ~/derivative-binary). Test seam
-## DM_SOURCE_HOME overrides; else the install/build user's home.
-rt_source_home() {
-   if [ -n "${DM_SOURCE_HOME}" ]; then
-      printf '%s' "${DM_SOURCE_HOME}"
-      return 0
-   fi
-   getent passwd "${DIST_INSTALLER_USER}" | cut -d: -f6
+## The build folder that belongs to --local-repo-base /srv/derivative-maker/USER[/SLOT]:
+## ~USER/derivative-binary[/SLOT]. Any other base names no build folder -> prints nothing.
+## Test seam DM_SOURCE_HOME overrides the home of USER.
+rt_local_repo_build_folder() {
+   local user slot home
+   case "${local_repo_base}" in
+      /srv/derivative-maker/*)
+         IFS=/ read -r user slot <<< "${local_repo_base#/srv/derivative-maker/}"
+         ;;
+      *)
+         return 0
+         ;;
+   esac
+   home="${DM_SOURCE_HOME:-$(getent passwd "${user}" | cut -d: -f6)}" || true
+   [ -n "${home}" ] || return 0
+   printf '%s' "${home}/derivative-binary${slot:+/${slot}}"
 }
 
 ## The source sha anchoring a localRepo provenance record: the BUILD-TIME source state recorded when
@@ -2361,7 +2368,7 @@ rt_source_home() {
 ## to a newer commit. No build-time state -> empty (recorded honestly as "", never a guessed sha).
 rt_local_repo_source_sha() {
    local state line sha=''
-   state="$(rt_source_home)/derivative-binary/dm-source-state"
+   state="$(rt_local_repo_build_folder)/dm-source-state"
    if [ -r "${state}" ]; then
       ## dm-source-state's first line is 'Source-Commit: <sha>' (sign-and-tag), or
       ## 'Source-Commit: unrecorded' when the build did not record it. Extract the VALUE
@@ -2761,6 +2768,17 @@ parse_args() {
             ;;
          --local-repo-base)
             [ "$#" -ge 2 ] || die "${SETUP_RC}" "missing value for --local-repo-base"
+            case "$2" in
+               *[[:space:]]* | [!/]* | '')
+                  die "${SETUP_RC}" "--local-repo-base must be an absolute path without whitespace, got '$2'"
+                  ;;
+               / | /srv/derivative-maker)
+                  die "${SETUP_RC}" "--local-repo-base must be the folder of one user, got '$2'"
+                  ;;
+            esac
+            ## Root mounts below this folder and shares it with the VM.
+            [ "$(realpath --canonicalize-missing -- "$2")" = "$2" ] \
+               || die "${SETUP_RC}" "--local-repo-base must not contain a symlink, '..', '//' or a trailing '/', got '$2'"
             local_repo_base="$2"
             shift 2
             ;;
@@ -2843,8 +2861,8 @@ main() {
    ## install/boot machinery).
    if [ -n "${kvm_disk}" ]; then
       [ "${target}" = kvm ] || { print_usage >&2; die "${SETUP_RC}" "--disk is native-KVM only (pass --target kvm)"; }
-      { [ -z "${local_iso}" ] && [ -z "${ova}" ] && [ -z "${coreboot_rom}" ] && [ -z "${local_repo}" ]; } \
-         || die "${SETUP_RC}" "--disk does not combine with --iso/--ova/--coreboot-rom/--local-repo"
+      { [ -z "${local_iso}" ] && [ -z "${ova}" ] && [ -z "${coreboot_rom}" ] && [ -z "${local_repo}${local_repo_base}" ]; } \
+         || die "${SETUP_RC}" "--disk does not combine with --iso/--ova/--coreboot-rom/--local-repo/--local-repo-base"
       [ "${do_provision}" != 'true' ] || die "${SETUP_RC}" "--disk is a boot test, not --provision"
       rt_origin='built'
       version="${version_override}"

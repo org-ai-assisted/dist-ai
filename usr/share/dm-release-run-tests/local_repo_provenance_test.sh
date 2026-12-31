@@ -124,6 +124,8 @@ DM_WHONIX_PAIR="${pair_stub}"
 DM_SHARED_APT_REPO="${shared_stub}"
 # shellcheck disable=SC2034
 DM_SOURCE_HOME="${src_home}"
+# shellcheck disable=SC2034
+local_repo_base="/srv/derivative-maker/alice"
 
 ## sudo: drop `-u <acct> --`, run the rest as this user (so `sudo -u acct -- env ... dm-whonix-pair`
 ## reaches the recorder, and `sudo -u acct -- mktemp/safe-rm` are real).
@@ -255,7 +257,7 @@ mkdir --parents -- "${g_home}/derivative-binary" "${g_home}/derivative-maker"
 printf '%s\n' 'Source-Commit: buildtimesha0000' > "${g_home}/derivative-binary/dm-source-state"
 git -C "${g_home}/derivative-maker" init --quiet
 git -C "${g_home}/derivative-maker" -c user.email=t@t -c user.name=t commit --quiet --allow-empty -m x
-# shellcheck disable=SC2034  ## read as a global by the sourced rt_source_home
+# shellcheck disable=SC2034  ## read as a global by the sourced rt_local_repo_build_folder
 DM_SOURCE_HOME="${g_home}"
 g_sha="$(rt_local_repo_source_sha)"
 check "G: sourceSha is the build-time dm-source-state value, not the live git HEAD or the label line" \
@@ -265,6 +267,24 @@ printf '%s\n' 'Source-Commit: unrecorded' > "${g_home}/derivative-binary/dm-sour
 unrec_sha="$(rt_local_repo_source_sha)"
 check "G: an unrecorded source commit yields an empty sha" \
    "$([ -z "${unrec_sha}" ] && printf '%s' true || printf '%s' false)" "${unrec_sha}"
+## The sha must come from the user AND slot of the repo, never from another build.
+folder_of() (
+   ## Read as globals by the sourced rt_local_repo_build_folder; the subshell keeps those of the test.
+   # shellcheck disable=SC2030,SC2034
+   DM_SOURCE_HOME=""
+   # shellcheck disable=SC2030,SC2034
+   local_repo_base="$1"
+   rt_local_repo_build_folder
+)
+root_home="$(getent passwd root | cut -d: -f6)"
+check "G: the build folder is that of the user in the repo folder" \
+   "$([ "$(folder_of /srv/derivative-maker/root)" = "${root_home}/derivative-binary" ] && printf '%s' true || printf '%s' false)"
+check "G: the build folder has the slot of the repo folder" \
+   "$([ "$(folder_of /srv/derivative-maker/root/s1)" = "${root_home}/derivative-binary/s1" ] && printf '%s' true || printf '%s' false)"
+for other_base in /opt/repo /srv/derivative-maker/no-such-user; do
+   check "G: '${other_base}' names no build folder" \
+      "$([ -z "$(folder_of "${other_base}")" ] && printf '%s' true || printf '%s' false)"
+done
 # shellcheck disable=SC2034
 DM_SOURCE_HOME="${src_home}"
 
@@ -454,6 +474,22 @@ check "--local-repo without --local-repo-base stops with SETUP_RC" \
    "$([ "${base_rc}" = '2' ] && printf '%s' true || printf '%s' false)" "${base_rc}"
 check "the error names --local-repo-base" \
    "$(grep --quiet --fixed-strings -- '--local-repo needs --local-repo-base' <<< "${base_err}" && printf '%s' true || printf '%s' false)" "${base_err}"
+ln --symbolic -- / "${work}/link-to-root"
+for bad_base in '' 'relative/path' '/srv/derivative-maker/has space' / // /srv/derivative-maker \
+   /srv/derivative-maker/alice/../../../etc "${work}/link-to-root"; do
+   base_rc=0
+   base_err="$("${subject}" whonix cli --source official --lane inst --version 18.2.4.3 --dry-run \
+      --local-repo whonix --local-repo-base "${bad_base}" </dev/null 2>&1)" || base_rc=$?
+   check "--local-repo-base '${bad_base}' stops with SETUP_RC" \
+      "$([ "${base_rc}" = '2' ] && grep --quiet --extended-regexp -- '--local-repo-base must (not )?(be|contain)' <<< "${base_err}" \
+         && printf '%s' true || printf '%s' false)" "${base_rc}: ${base_err}"
+done
+base_rc=0
+base_err="$("${subject}" kicksecure lxqt --target kvm --disk /nonexistent.qcow2.libvirt.xz --version 18.2-g1234 --dry-run \
+   --local-repo-base /srv/derivative-maker/alice </dev/null 2>&1)" || base_rc=$?
+check "--disk refuses --local-repo-base" \
+   "$([ "${base_rc}" = '2' ] && grep --quiet --fixed-strings -- '--disk does not combine' <<< "${base_err}" \
+      && printf '%s' true || printf '%s' false)" "${base_rc}: ${base_err}"
 ## The export must reach the repo-path lookups.
 cat > "${work}/print-base" <<'EOF'
 #!/bin/bash

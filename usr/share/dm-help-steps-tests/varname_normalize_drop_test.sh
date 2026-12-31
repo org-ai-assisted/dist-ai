@@ -79,6 +79,15 @@ check "${n_flavor}" 1 "an ordinary build variable survives the filter"
 n_special="$(printf '%s\n' "${out}" | grep -c -- 'BASH_REMATCH' || true)"
 check "${n_special}" 0 "a shell-special is still dropped (filter intact)"
 
+## The user in the repo folder becomes a placeholder; a MISSING user must stay visible.
+repo_base() {
+   printf '%s\n' "declare -x local_apt_repository_base=\"$1\"" | vs_normalize "${dm_sentinel}" /nonexistent-home
+}
+check "$(repo_base /srv/derivative-maker/alice/s1)" \
+   'declare -x local_apt_repository_base="/srv/derivative-maker/@USER@/s1"' "the user of the repo folder is a placeholder"
+check "$(repo_base /srv/derivative-maker/)" \
+   'declare -x local_apt_repository_base="/srv/derivative-maker/"' "a missing user in the repo folder stays visible"
+
 if [ "${fail}" -gt 0 ]; then
    printf '%s\n' "varname_normalize_drop_test: ${fail} assertion(s) FAILED." >&2
    exit 1

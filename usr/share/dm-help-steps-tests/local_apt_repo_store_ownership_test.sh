@@ -401,15 +401,16 @@ else
 fi
 
 ## --- '//' or a trailing '/': the path checks would not match -------------------
+## 'sudo_recorder' runs nothing: a missing check must not change the owner of a real folder.
 for base_s in "${workdir}/case_s/" "${workdir}//case_s" "//"; do
-   if run_ensure "${base_s}" "${build_user}" "sudo_record_run"; then
+   if run_ensure "${base_s}" "${build_user}" "sudo_recorder"; then
       fail "(slashes) helper returned SUCCESS for '${base_s}'"
    else
       pass "(slashes) helper rejects '${base_s}'"
    fi
 done
 ## Another owner of the parent could replace the store of any user.
-if run_ensure "/srv/derivative-maker" "${build_user}" "sudo_record_run"; then
+if run_ensure "/srv/derivative-maker" "${build_user}" "sudo_recorder"; then
    fail "(parent) helper returned SUCCESS for the parent of all stores"
 else
    pass "(parent) helper rejects the parent of all stores"
