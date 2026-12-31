@@ -26,7 +26,7 @@
 ##         contents: read
 ##         pages: write
 ##         id-token: write
-##       uses: org-ai-assisted/dist-ai/.github/workflows/reusable-project-pages.yml@master
+##       uses: org-ai-assisted/dist-ai/.github/workflows/reusable-project-pages.yml@ai
 ##       with:
 ##         parent-site: org-ai-assisted.github.io
 
