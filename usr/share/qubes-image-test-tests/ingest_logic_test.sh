@@ -929,6 +929,41 @@ assert "verdict_script: captures the failed systemd units (list-units --state=fa
    grep --quiet --fixed-strings -- 'systemctl list-units --state=failed' <<<"${vscript}"
 assert "verdict_script: the sentinel carries the failed_units field" \
    grep --quiet --fixed-strings -- 'failed_units=%s' <<<"${vscript}"
+## Run the emitted script with stubs: failed units of the system AND of the user manager are reported.
+vstub="${work}/vstub"
+mkdir --parents -- "${vstub}"
+printf '%s\n' "${vscript}" > "${vstub}/verdict"
+cat > "${vstub}/systemctl" <<'STUB'
+#!/bin/bash
+case "$*" in
+   *'--user list-units'*)
+      printf '%s' "${STUB_USER_FAILED:-}"
+      exit "${STUB_USER_RC:-0}"
+      ;;
+   *'list-units'*) printf '%s' "${STUB_SYSTEM_FAILED:-}" ;;
+esac
+STUB
+cat > "${vstub}/su" <<'STUB'
+#!/bin/bash
+## su -l USER -c COMMAND
+exec bash -c "$4"
+STUB
+printf '%s\n' '#!/bin/bash' 'exit 0' > "${vstub}/systemcheck"
+printf '%s\n' '#!/bin/bash' 'printf "%s\n" 1' > "${vstub}/remount-secure"
+chmod +x -- "${vstub}/systemctl" "${vstub}/su" "${vstub}/systemcheck" "${vstub}/remount-secure"
+verdict_failed_units() {
+   env PATH="${vstub}:${PATH}" "$@" bash "${vstub}/verdict" 2>/dev/null \
+      | sed --quiet 's/^QUBES_BOOTTEST_VERDICT .*failed_units=//p'
+}
+assert "verdict run: no failed unit -> none" test "$(verdict_failed_units)" = none
+assert "verdict run: a failed system unit is reported" \
+   test "$(verdict_failed_units STUB_SYSTEM_FAILED='a.service loaded failed failed A')" = a.service
+assert "verdict run: a failed user unit is reported" \
+   test "$(verdict_failed_units STUB_USER_FAILED='b.service loaded failed failed B')" = user:b.service
+assert "verdict run: both are reported" \
+   test "$(verdict_failed_units STUB_SYSTEM_FAILED='a.service x' STUB_USER_FAILED='b.service x')" = a.service,user:b.service
+assert "verdict run: a failed user query is an error, not none" \
+   test "$(verdict_failed_units STUB_USER_RC=1)" = query-error
 ## #23: the brittle pam_namespace JOURNAL GREP is gone -- merged systemcheck check_pam_namespace (not
 ## in the skip set) covers pam, so a pam failure reddens systemcheck=, no substring scan needed.
 ## Match the removed COMMAND (journalctl piped to a pam_namespace grep), not the word in a comment --

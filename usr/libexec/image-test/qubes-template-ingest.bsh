@@ -717,8 +717,14 @@ step "remount_secure=\${rs}"
 ## produces no output, and reporting that as 'none' would be a false PASS (query failure read as "no
 ## failed units"). Emit 'query-error' on failure -- a token the HOST gate cannot allowlist, so the
 ## verdict fails CLOSED. 'none' is used ONLY when the query SUCCEEDS with an empty failed set.
-if failed_units_raw="\$(timeout 20 systemctl list-units --state=failed --plain --no-legend --no-pager 2>/dev/null)"; then
-   failed_units="\$(printf '%s\\n' "\${failed_units_raw}" | awk '{print \$1}' | paste -sd, - 2>/dev/null)"
+## The user manager of ${QUBES_INGEST_GUEST_USER} is asked too, its units prefixed 'user:': systemcheck's
+## check_services_do, which covers them, is skipped.
+if failed_units_raw="\$(timeout 20 systemctl list-units --state=failed --plain --no-legend --no-pager 2>/dev/null)" \\
+   && failed_user_units_raw="\$(timeout 20 su -l ${QUBES_INGEST_GUEST_USER} -c 'systemctl --user list-units --state=failed --plain --no-legend --no-pager' 2>/dev/null)"; then
+   failed_units="\$({
+      printf '%s\\n' "\${failed_units_raw}" | awk 'NF {print \$1}'
+      printf '%s\\n' "\${failed_user_units_raw}" | awk 'NF {print "user:" \$1}'
+   } | paste -sd, - 2>/dev/null)"
    [ -n "\${failed_units}" ] || failed_units=none
 else
    failed_units=query-error

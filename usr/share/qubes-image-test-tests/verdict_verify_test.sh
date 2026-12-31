@@ -215,6 +215,12 @@ make_serial "${FUGLOBBAD}" 'systemcheck=0 remount_secure=ok failed_units=qubes-i
 rc=0; qubes_verdict_verify "${FUGLOBBAD}" >/dev/null 2>&1 || rc=$?
 assert "verify: a glob entry does not swallow a sibling rogue unit -> rc 1" test "${rc}" = 1
 
+## A failed unit of the user manager fails the run, also under the name of an allowlisted system unit.
+FUUSER="${work}/fu-user.log"
+make_serial "${FUUSER}" 'systemcheck=0 remount_secure=ok failed_units=user:tor@default.service'
+rc=0; qubes_verdict_verify "${FUUSER}" >/dev/null 2>&1 || rc=$?
+assert "verify: a failed user unit -> rc 1" test "${rc}" = 1
+
 ## a MALFORMED sentinel with NO failed_units field fails CLOSED (ingest + verify ship in lockstep).
 FUMISSING="${work}/fu-missing.log"
 make_serial "${FUMISSING}" 'systemcheck=0 remount_secure=ok'
