@@ -901,10 +901,8 @@ for sk in check_network_interfaces check_tor_bootstrap check_operating_system ch
    assert "verdict_script: skips ${sk} (environmental --network none / KVM / oneshot failure)" \
       grep --quiet --fixed-strings -- "--skip ${sk}" <<<"${vscript}"
 done
-## The template-aware Qubes/tor checks are NOT skipped: the verdict script creates the TemplateVM
-## marker so each takes its own template short-circuit (truthful -- the image IS the template).
-assert "verdict_script: creates /run/qubes/this-is-templatevm (present as the template it is)" \
-   grep --quiet --fixed-strings -- 'touch -- /run/qubes/this-is-templatevm' <<<"${vscript}"
+## The template-aware Qubes/tor checks are NOT skipped: qubes_ingest_mark_template creates the
+## TemplateVM marker so each takes its own template short-circuit (the image IS the template).
 for ns in check_tor_config check_tor_running check_control_port_filter_running \
           check_qubes_update_proxy_daemon check_qubes_settings check_qubes_network_interface; do
    assert "verdict_script: does NOT skip ${ns} (template marker short-circuits it, not --skip)" \
@@ -945,6 +943,30 @@ assert "verdict_script: caps systemcheck with timeout so the sentinel ALWAYS emi
 assert "verdict_script: QUBES_INGEST_VERDICT_SKIP_CHECKS override honored" \
    grep --quiet --fixed-strings -- '--skip check_custom' \
    <<<"$(QUBES_INGEST_VERDICT_SKIP_CHECKS=check_custom qubes_ingest_verdict_script)"
+
+## --- qubes_ingest_mask_qubes: the TemplateVM marker exists before units that test for it ---
+## Created late, it lets units with ConditionPathExists=!/run/qubes/this-is-templatevm run and fail.
+marker_mnt="${work}/marker-mnt"
+marker_units="${marker_mnt}/etc/systemd/system"
+marker_unit="${marker_units}/qubes-sysinit.service"
+marker_outside="${work}/marker-outside"
+mkdir --parents -- "${marker_units}" "${marker_mnt}/usr/lib/systemd/system"
+printf '%s\n' 'untouched' > "${marker_outside}"
+ln --symbolic -- "${marker_outside}" "${marker_unit}"
+qubes_ingest_mask_qubes "${marker_mnt}"
+assert "mask_qubes: qubes-sysinit.service is not masked or a symlink" \
+   test ! -L "${marker_unit}"
+assert "mask_qubes: does not write through an image symlink" \
+   grep --quiet --line-regexp --fixed-strings -- 'untouched' "${marker_outside}"
+assert "mask_qubes: the unit creates the TemplateVM marker" \
+   grep --quiet --line-regexp --fixed-strings -- \
+   'ExecStart=/usr/bin/touch -- /run/qubes/this-is-templatevm' "${marker_unit}"
+assert "mask_qubes: the marker comes before sysinit.target" \
+   grep --quiet --line-regexp --fixed-strings -- 'Before=sysinit.target' "${marker_unit}"
+assert "mask_qubes: the marker unit is started at boot" \
+   test "${marker_units}/sysinit.target.wants/qubes-sysinit.service" -ef "${marker_unit}"
+assert "mask_qubes: still masks qubes-db.service" \
+   test "$(readlink -- "${marker_units}/qubes-db.service")" = /dev/null
 
 ## --- qubes_ingest_inject_verdict: files written into the image ---
 mnt="${work}/vmnt"

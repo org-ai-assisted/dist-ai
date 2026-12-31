@@ -44,7 +44,7 @@
 qubes_ingest_mask_units() {
    local u
    for u in \
-      qubes-db.service qubes-sysinit.service qubes-early-vm-config.service \
+      qubes-db.service qubes-early-vm-config.service \
       qubes-setup-minimal-vm.service qubes-meminfo-writer.service \
       qubes-gui-agent.service qubes-qrexec-agent.service qubes-network.service \
       qubes-network-uplink.service qubes-firewall.service qubes-iptables.service \
@@ -270,6 +270,32 @@ qubes_ingest_mask_qubes() {
    ## units run standalone (does NOT touch security-misc units).
    "${FIND:-find}" "${mnt}/usr/lib/systemd/system" "${mnt}/etc/systemd/system" \
       -type f -path '*.service.d/*' -name '*qubes*.conf' -delete 2>/dev/null || true
+   qubes_ingest_mark_template "${mnt}"
+}
+
+## The image IS a TemplateVM, so mark it as one as early as Qubes does: many units have
+## ConditionPathExists=!/run/qubes/this-is-templatevm and would else run, and fail, as in an AppVM.
+## Takes the place of the real qubes-sysinit.service, which needs qubesdb: units that read the marker
+## order themselves after that name.
+##   $1 MNT
+qubes_ingest_mark_template() {
+   local units="$1/etc/systemd/system"
+   mkdir --parents -- "${units}/sysinit.target.wants"
+   ## 'install' replaces an existing file or symlink, never writes through it.
+   install --mode=0644 /dev/stdin "${units}/qubes-sysinit.service" <<'EOF'
+[Unit]
+Description=mark the boot-tested image as a Qubes TemplateVM
+DefaultDependencies=no
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/mkdir --parents -- /run/qubes
+ExecStart=/usr/bin/touch -- /run/qubes/this-is-templatevm
+EOF
+   ln --symbolic --force --no-dereference -- ../qubes-sysinit.service \
+      "${units}/sysinit.target.wants/qubes-sysinit.service"
 }
 
 ## Neuter the Qubes initramfs hooks and force MODULES=most for a generic standalone initramfs
@@ -569,7 +595,7 @@ qubes_ingest_write_grub_snippets() {
 
 ## The guest account systemcheck runs AS (Kicksecure/Whonix default). Overridable.
 QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
-## This image is a Qubes TEMPLATE booted standalone. The verdict script (below) creates
+## This image is a Qubes TEMPLATE booted standalone. qubes_ingest_mark_template creates
 ## /run/qubes/this-is-templatevm -- exactly what qubes-core-agent sets on a real template boot -- so
 ## systemcheck's template-aware checks take their correct early return: check_tor_config,
 ## check_tor_running, check_control_port_filter_running, check_qubes_update_proxy_daemon,
@@ -648,12 +674,6 @@ step() { printf 'QUBES_BOOTTEST_STEP %s\n' "\$*"; }
 ## systemcheck flags (expanded HERE at ingest time); re-split by the user's shell under runuser -c.
 sc_args="--cli${skipargs}${ignoreargs}"
 rc_sc=0
-## Present the image as the TemplateVM it IS: qubes-core-agent sets /run/qubes/this-is-templatevm on a
-## real template boot, and systemcheck's template-aware checks (tor config/running, control-port
-## filter, qubes updates-proxy, qubes settings, qubes network-interface) short-circuit on it -- the
-## correct behaviour for a template (no tor/gateway services, no qubesdb netvm). Truthful, not faking.
-mkdir --parents -- /run/qubes
-touch -- /run/qubes/this-is-templatevm
 ## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
 ## Capture its FULL stdout+stderr to a file: under 'su -l' systemcheck's own output does NOT reliably
 ## reach the serial console, but this script's stdout does (the step() markers prove it). So the host
