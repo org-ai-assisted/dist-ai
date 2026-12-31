@@ -138,6 +138,24 @@ if [ "${rc}" = 0 ] && [ "$(cat -- "${tmp}/sudo.log")" = \
 else
    bad "expose on a real folder: rc=${rc}, $(cat -- "${tmp}/out.log")"
 fi
+## The repo folder is a symlink only during 'cd': the path looks right again when it is checked.
+cat > "${tmp}/swap-around-cd.bash" <<EOF
+cd() {
+   [ "\${*: -1}" = "${tmp}/base" ] || { builtin cd "\$@"; return; }
+   mv -- "${tmp}/base" "${tmp}/base.real"
+   ln --symbolic -- "${tmp}/victim" "${tmp}/base"
+   builtin cd "\$@"
+   unlink -- "${tmp}/base"
+   mv -- "${tmp}/base.real" "${tmp}/base"
+   true > "${tmp}/swapped"
+}
+EOF
+rc="$(BASH_ENV="${tmp}/swap-around-cd.bash" run_expose)"
+if [ "${rc}" != 0 ] && [ -e "${tmp}/swapped" ] && [ ! -s "${tmp}/sudo.log" ]; then
+   ok "expose refuses a repo folder that was a symlink during 'cd'"
+else
+   bad "expose with a symlink during 'cd': rc=${rc}, root commands: $(cat -- "${tmp}/sudo.log")"
+fi
 
 printf '%s\n' '' "${pass_count} pass, ${fail_count} fail"
 [ "${fail_count}" -eq 0 ] || exit 1

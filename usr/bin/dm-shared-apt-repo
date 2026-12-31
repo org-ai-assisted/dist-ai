@@ -207,10 +207,13 @@ expose_cache() {
    if ! mountpoint --quiet -- "${cache_mount}" 2>/dev/null; then
       ## The owner of the repo folder can swap in a symlink after the check above. So mount from
       ## inside the checked folder, and with '--no-canonicalize', which refuses a symlink as target.
+      ## errexit is off in here, because of the '||' after the subshell.
       (
-         cd -- "${repo_parent}"
-         [ "$(pwd -P)" = "${repo_parent}" ] || die 1 "repo folder '${repo_parent}' is not a real path; refusing to mount there"
-         mkdir --parents -- "${cache_mount##*/}"
+         cd -- "${repo_parent}" || die 1 "cannot enter '${repo_parent}'"
+         ## Not 'pwd -P': the one of bash prints the path of a folder that was swapped back after 'cd'.
+         [ "$(readlink -- /proc/self/cwd)" = "${repo_parent}" ] \
+            || die 1 "repo folder '${repo_parent}' is not a real path; refusing to mount there"
+         mkdir --parents -- "${cache_mount##*/}" || die 1 "cannot create '${cache_mount}'"
          ## All options in one call: the mount is never writable, and a separate remount would follow
          ## a symlink. 'nosymfollow' stops the guest's vboxsf from following a symlink inside the
          ## mirror tree out to an arbitrary host file (the guest sources name the suites directly,
