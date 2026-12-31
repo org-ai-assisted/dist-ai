@@ -59,7 +59,7 @@ def make_layout():
     ## level would fail, and a higher one would prove nothing.
     for folder in mount_behaviour.POLICY:
         if mount_behaviour.in_roots(folder, MACHINE) and folder in mounted_folders():
-            mount('-o', 'remount,bind,suid,dev,exec', folder)
+            mount('-o', 'remount,bind,suid,dev,exec', '--target', folder)
     mount('-t', 'tmpfs', '-o', 'nosuid,nodev,mode=755', 'tmpfs', '/run')
     mount('-t', 'tmpfs', '-o', 'nosuid,nodev,mode=755', 'tmpfs', '/rw')
     ## Without any flag: remount-secure must add all.
@@ -146,12 +146,18 @@ def main():
 
     if level == 3:
         ## What the user relaxed stays relaxed, unless --force is used.
-        for folder in ('/home', '/rw/home'):
+        relaxed = [folder for folder in ('/home', '/rw/home') if folder in mounted_folders()]
+        for folder in relaxed:
             mount('-o', 'remount,bind,exec', '--target', folder)
-            remount_secure(script, str(level))
-            if os.statvfs(folder).f_flag & os.ST_NOEXEC:
-                failures.append('running again undid that the user relaxed ' + folder)
-        remount_secure(script, '--force', str(level))
+        for argv, noexec in (((str(level),), False), (('--force', str(level)), True)):
+            again = remount_secure(script, *argv)
+            if again.returncode != 0:
+                failures.append('%s with relaxed folders exited %d:\n%s%s' % (
+                    argv, again.returncode, again.stdout, again.stderr))
+            for folder in relaxed:
+                if bool(os.statvfs(folder).f_flag & os.ST_NOEXEC) != noexec:
+                    failures.append('%s: relaxed %s, noexec afterwards should be %s' % (
+                        argv, folder, noexec))
 
     ## Each fault must be found, else the probe for it is blind.
     faults = {1: (('suid', '/srv'), ('dev', '/srv')),
@@ -160,14 +166,14 @@ def main():
     for option, folder in faults:
         if folder not in mounted_folders():
             mount('--bind', folder, folder)
-        mount('-o', 'remount,bind,' + option, folder)
+        mount('-o', 'remount,bind,' + option, '--target', folder)
         found = [line for line in examine(level, LAYOUT).failures
                  if line not in report.failures and line.startswith(folder)]
         if not found:
             failures.append('not detected: %s mounted with %s' % (folder, option))
         if option.startswith('no'):
             ## Not a folder of remount-secure.
-            mount('-o', 'remount,bind,' + option[2:], folder)
+            mount('-o', 'remount,bind,' + option[2:], '--target', folder)
             continue
         ## A hardened mount elsewhere that only names this folder as its source.
         mount('-t', 'tmpfs', '-o', 'nosuid,nodev,noexec', folder, CONTROL)

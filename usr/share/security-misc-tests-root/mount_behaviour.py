@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -269,12 +270,14 @@ def check_planted(report, level, uid, roots, qubes):
             report.notes.append('%s: container storage, not tested' % folder)
             continue
         try:
-            if os.stat(folder).st_uid != 0:
-                ## Its owner could move away a setuid-root program planted here.
+            found = os.stat(folder)
+            if found.st_uid != 0 or (found.st_mode & 0o022
+                                     and not found.st_mode & stat.S_ISVTX):
+                ## An account could move away a setuid-root program planted here.
                 flags = os.statvfs(folder).f_flag
                 used = (not flags & os.ST_NOEXEC, not flags & os.ST_NOSUID,
                         not flags & os.ST_NODEV)
-                report.notes.append('%s: belongs to an account, only mount options read' % folder)
+                report.notes.append('%s: an account can move files here, only mount options read' % folder)
             else:
                 used = plant_and_use(folder, uid)
         except OSError as error:
