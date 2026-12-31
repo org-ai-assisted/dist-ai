@@ -373,6 +373,15 @@ dist_build_one_parse_cmd ()
                 true "${cyan}INFO: --build-slot ${dist_build_slot} chosen.${reset}";
                 shift 2
             ;;
+            --local-apt-repository-base)
+                if [[ "${2:-}" != /* ]]; then
+                    printf '%s\n' "${red}${bold}ERROR: --local-apt-repository-base requires an absolute path.${reset}";
+                    exit 1;
+                fi;
+                export local_apt_repository_base="${2}";
+                true "${cyan}INFO: --local-apt-repository-base set to: ${local_apt_repository_base}${reset}";
+                shift 2
+            ;;
             --connection)
                 if [ "${2:-}" = "clearnet" ]; then
                     true "${cyan}INFO: Using clearnet apt sources.${reset}";
@@ -1331,10 +1340,18 @@ Optional Parameters:
                              'current' (current sources). Mandatory when building an image.
   --build-slot [name]      : Build under derivative-binary/<name> so multiple builds can run
                              concurrently. Name chars: [A-Za-z0-9_-]. Default: unset.
+  --local-apt-repository-base [folder]
+                           : Folder of the local APT repository. Absolute path, used as is, also with
+                             --build-slot. Default: /srv/derivative-maker, with --build-slot
+                             /srv/derivative-maker/<name>.
   --connection [option]    : Select 'clearnet' for clearnet apt sources or 'onion' for onion apt sources.
   --repo [true|false]      : Enable or disable the derivative remote repository. Mandatory when building an image.
 
 Environment Variables:
+  - local_apt_repository_base: Same as --local-apt-repository-base, which takes precedence.
+    Examples:
+      local_apt_repository_base='/srv/derivative-maker/user'
+
   - flavor_meta_packages_to_install: Define meta packages to be installed.
     Examples:
       flavor_meta_packages_to_install='none'

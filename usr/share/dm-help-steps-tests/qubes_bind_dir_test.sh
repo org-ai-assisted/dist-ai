@@ -116,6 +116,24 @@ step "${store}" 41_test
 check "a second build does not mount again" \
    test "$(findmnt --noheadings --list --output TARGET | grep --count --line-regexp --fixed-strings -- "${store}")" = "1"
 
+## /rw is full during the first copy, and has room at the next build.
+large=/srv/large/store
+mkdir --parents -- "${large}" /rw/bind-dirs/srv/large
+head --bytes=1M /dev/zero > "${large}/content"
+mount -t tmpfs -o size=64k tmpfs /rw/bind-dirs/srv/large
+if step "${large}" 43_test; then
+   fail "a failed copy is an error"
+else
+   pass "a failed copy is an error"
+fi
+check "a failed copy leaves no directory that Qubes would bind" test ! -e "/rw/bind-dirs${large}"
+check "a failed copy leaves no config" test ! -e /rw/config/qubes-bind-dirs.d/43_test.conf
+mount -o remount,size=4m /rw/bind-dirs/srv/large
+step "${large}" 43_test
+check "the next build copies all content" test "$(stat --format='%s' -- "${large}/content")" = "1048576"
+check "the next build leaves no partial copy" test ! -e "/rw/bind-dirs${large}.partial"
+umount -- "${large}"
+
 mount --make-rshared /
 shared=/srv/shared
 mkdir -- "${shared}"
