@@ -9,7 +9,8 @@
 
 ## security-misc regression tests that need REAL root: permission-hardener config
 ## parsing (writes /etc/permission-hardener.d/, runs print-policy), remount-secure
-## --check no-write audit (user namespaces), and the emerg-shutdown keyboard
+## --check no-write audit (user namespaces), what a non-root account can still do
+## after remount-secure (private mounts), and the emerg-shutdown keyboard
 ## hotplug test (needs /dev/uinput). Drives the REAL shipped scripts from the
 ## checkout (SECURITY_MISC_REPO, wired by dist-ai-tests-all).
 ##

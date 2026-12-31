@@ -10,42 +10,26 @@
 Tests the level the system was booted with. To cover all levels, boot once per level
 ('remount-secure --set-level N', reboot).
 
-The policy is written out here on purpose, and not read from remount-secure: it is what
-the wiki page Noexec documents. Flags come from statvfs, so they are the kernel's answer
-for the path, and a program is really started in every directory that can hold one.
+Flags come from statvfs, so they are the kernel's answer for the path, and a program is
+really started in every directory that can hold one. The policy and the tests of what an
+account can really do are shared with security-misc-tests-root: mount_behaviour.py.
 
 DESTRUCTIVE + root-only: creates and removes throwaway accounts, loosens a mount."""
 
 import os
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
-NEVER = 9
-## directory: (nosuid, nodev, lowest level with noexec)
-POLICY = {
-    '/boot': (True, True, 1),
-    '/boot/efi': (True, True, 1),
-    '/dev': (True, False, 1),
-    '/proc': (True, True, 1),
-    '/sys': (True, True, 1),
-    '/var/log': (True, True, 1),
-    '/run': (True, True, 2),
-    '/dev/shm': (True, True, 2),  # nosec B108
-    '/tmp': (True, True, 2),  # nosec B108
-    '/var/tmp': (True, True, 2),  # nosec B108
-    '/var/cache': (True, True, 2),
-    '/srv': (True, True, 2),
-    '/media': (True, True, 2),
-    '/mnt': (True, True, 2),
-    '/home': (True, True, 3),
-    '/root': (True, True, 3),
-    '/var': (True, True, NEVER),
-    '/usr': (False, True, NEVER),
-    '/etc': (True, True, NEVER),
-    '/opt': (True, True, NEVER),
-}
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), '..', 'security-misc-tests-root'))
+import mount_behaviour  # noqa: E402  # pylint: disable=wrong-import-position
+
+QUBES = os.path.isfile('/usr/share/qubes/marker-vm')
+POLICY = mount_behaviour.policy_for(QUBES)
 ## No regular file can be created here.
 NO_FILES = ('/proc', '/sys')
 ## Not present on every system.
@@ -202,6 +186,36 @@ class RemountSecureE2E(unittest.TestCase):
             restored = run('remount-secure', '--force')
         self.assertEqual(restored.returncode, 0, restored.stdout)
         self.assertEqual(run('remount-secure', '--check').returncode, 0)
+
+    def test_8_what_an_account_can_really_do(self):
+        """In a login session, in every folder that the account can write to."""
+        if self.level == 0:
+            return
+        user = USERS[0]
+        uid = int(run('id', '-u', user).stdout)
+        with tempfile.TemporaryDirectory() as control:
+            subprocess.run(['mount', '--types', 'tmpfs', '--options',
+                            'suid,dev,exec,mode=755', 'tmpfs', control], check=True)
+            try:
+                self.assertEqual(mount_behaviour.plant_and_use(control, uid),
+                                 (True, True, True),
+                                 'without mount options all must work')
+            finally:
+                subprocess.run(['umount', control], check=True)
+        report = mount_behaviour.Report()
+        mount_behaviour.check_planted(report, self.level, uid, ('/',), QUBES)
+        session = subprocess.run(
+            ['su', '-l', user, '-c', shlex.join(mount_behaviour.account_argv(('/',)))],
+            input=mount_behaviour.account_source(), capture_output=True, text=True,
+            check=False)
+        result = mount_behaviour.account_result(session)
+        self.assertIn('/home/' + user, result)
+        if QUBES:
+            self.assertIn('/rw/home/' + user, result)
+        mount_behaviour.check_account(report, self.level, result, QUBES)
+        for note in report.notes:
+            print('INFO: ' + note)
+        self.assertEqual(report.failures, [])
 
 
 if __name__ == '__main__':

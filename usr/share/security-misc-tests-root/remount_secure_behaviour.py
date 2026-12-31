@@ -1,0 +1,138 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""Runs the real remount-secure on the mounts of a Qubes App Qube, then tests what a
+non-root account can still do. Usage: remount_secure_behaviour.py SCRIPT LEVEL
+
+Started by remount_secure_behaviour_test.sh in a mount namespace of its own. Needs no Qubes:
+the mounts are made here."""
+
+import os
+import subprocess
+import sys
+
+import mount_behaviour
+
+UID = 61999
+MARKER = '/run/qubes-marker'
+CONTROL = '/rw/control'
+## Read now: the mounts made here can hide this folder.
+ACCOUNT_SOURCE = mount_behaviour.account_source()
+## The folders made here. The machine below can have writable folders of its own.
+LAYOUT = ('/rw', '/home', '/usr/local', '/srv', '/run')
+## The policy applies to these too, but they are the ones of the machine.
+MACHINE = ('/dev', '/var', '/usr', '/etc', '/opt', '/tmp', '/root', '/media',  # nosec B108
+           '/mnt', '/boot')
+
+
+def mount(*argv):
+    subprocess.run(['mount', *argv], check=True)
+
+
+def make_layout():
+    ## Shared, as at boot: a mount on /rw/home then also lands on /home.
+    mount('--make-rshared', '/')
+    mount('-t', 'tmpfs', '-o', 'nosuid,nodev,mode=755', 'tmpfs', '/run')
+    mount('-t', 'tmpfs', '-o', 'nosuid,nodev,mode=755', 'tmpfs', '/rw')
+    ## Without any flag: remount-secure must add all.
+    mount('-t', 'tmpfs', '-o', 'mode=755', 'tmpfs', '/srv')
+    for folder in ('/run/initramfs', '/run/qubes-rpc', '/rw/home', '/rw/usrlocal',
+                   '/rw/config', '/rw/bind-dirs/srv/store', '/srv/store', CONTROL):
+        os.makedirs(folder, mode=0o755)
+    os.mkdir('/rw/home/tester', 0o700)
+    os.chown('/rw/home/tester', UID, UID)
+    mount('--bind', '/rw/home', '/home')
+    mount('--bind', '/rw/usrlocal', '/usr/local')
+    mount('--bind', '/rw/bind-dirs/srv/store', '/srv/store')
+    with open(MARKER, 'w', encoding='utf-8'):
+        pass
+
+
+def remount_secure(script, *argv):
+    ## By descriptor, because the mounts made here can hide the checkout.
+    env = {**os.environ, 'remount_secure_qubes_marker': MARKER}
+    env.pop('NEWROOT', None)
+    return subprocess.run(['bash', '/proc/self/fd/%d' % script, *argv],
+                          capture_output=True, text=True, check=False, env=env,
+                          pass_fds=(script,))
+
+
+def mount_count():
+    with open('/proc/self/mounts', encoding='utf-8') as handle:
+        return len(handle.readlines())
+
+
+def examine(level, roots):
+    report = mount_behaviour.Report()
+    mount_behaviour.check_planted(report, level, UID, roots, qubes=True)
+    completed = subprocess.run(
+        mount_behaviour.account_argv(LAYOUT), input=ACCOUNT_SOURCE,
+        capture_output=True, text=True, check=False, cwd='/', user=UID, group=UID,
+        extra_groups=[])
+    result = mount_behaviour.account_result(completed)
+    if '/rw/home/tester' not in result or '/home/tester' not in result:
+        raise RuntimeError('the account did not find its home folder: %s' % result)
+    mount_behaviour.check_account(report, level, result, qubes=True)
+    return report
+
+
+def main():
+    script = os.open(sys.argv[1], os.O_RDONLY)
+    level = int(sys.argv[2])
+    failures = []
+    make_layout()
+
+    mount('-t', 'tmpfs', '-o', 'suid,dev,exec', 'tmpfs', CONTROL)
+    control = mount_behaviour.plant_and_use(CONTROL, UID)
+    if control != (True, True, True):
+        raise RuntimeError('without mount options all must work, else this test proves '
+                           'nothing: program, setuid, device = %s' % (control,))
+    subprocess.run(['umount', CONTROL], check=True)
+
+    applied = remount_secure(script, str(level))
+    if applied.returncode != 0:
+        failures.append('remount-secure %d exited %d:\n%s%s' % (
+            level, applied.returncode, applied.stdout, applied.stderr))
+
+    report = examine(level, LAYOUT + MACHINE)
+    failures += report.failures
+    for note in report.notes:
+        print('INFO: level %d: %s' % (level, note))
+
+    checked = remount_secure(script, '--check', str(level))
+    if checked.returncode != 0:
+        failures.append('--check exited %d:\n%s' % (checked.returncode, checked.stdout))
+    before = mount_count()
+    for argv in ((str(level),), ('--force', str(level))):
+        remount_secure(script, *argv)
+    if mount_count() != before:
+        failures.append('running again added mounts: %d, then %d' % (before, mount_count()))
+
+    ## Each fault must be found, else the probe for it is blind.
+    faults = {1: (('suid', '/srv'), ('dev', '/srv')),
+              2: (('exec', '/srv'), ('dev', '/home')),
+              3: (('exec', '/home'), ('noexec', '/rw/config'))}[level]
+    for option, folder in faults:
+        if not os.path.ismount(folder):
+            mount('--bind', folder, folder)
+        mount('-o', 'remount,bind,' + option, folder)
+        found = [line for line in examine(level, LAYOUT).failures
+                 if line not in report.failures and line.startswith(folder)]
+        if not found:
+            failures.append('not detected: %s mounted with %s' % (folder, option))
+        opposite = option[2:] if option.startswith('no') else 'no' + option
+        mount('-o', 'remount,bind,' + opposite, folder)
+
+    for failure in failures:
+        print('FAIL: level %d: %s' % (level, failure), file=sys.stderr)
+    if not failures:
+        print('PASS: level %d: a non-root account can do what the policy says' % level)
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == '__main__':
+    main()

@@ -74,6 +74,8 @@ POLICY_DIRS = (
     "/var/tmp", "/var/log", "/var/cache", "/var", "/usr", "/home", "/root",
     "/srv", "/media", "/mnt", "/opt", "/etc",
 )
+## Covered on Qubes only: /home is a bind mount of it.
+QUBES_HOME = "/rw/home"
 
 
 def _resolve_remount_secure():
@@ -130,10 +132,10 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
             capture_output=True, text=True, env=env, timeout=30, check=False)
 
     def _run_check(self, rows, exec_options=COMPLIANT_EXEC, absent=(),
-                   newroot=None, qubes=False):
+                   newroot=None, qubes=False, qubes_home=COMPLIANT):
         """Audit a table in which every policy mountpoint has one mount per option
-        string in `rows` (topmost LAST), and the exec carve-outs `exec_options`.
-        Mountpoints in `absent` are left out."""
+        string in `rows` (topmost LAST), the exec carve-outs `exec_options` and
+        QUBES_HOME `qubes_home`. Mountpoints in `absent` are left out."""
         table = []
         for options in rows:
             for path in POLICY_DIRS:
@@ -142,6 +144,7 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
                 table.append("none %s%s tmpfs %s 0 0" % (newroot or "", path, options))
         for path in EXEC_DIRS:
             table.append("none %s tmpfs %s 0 0" % (path, exec_options))
+        table.append("none %s tmpfs %s 0 0" % (QUBES_HOME, qubes_home))
         with tempfile.NamedTemporaryFile("w", encoding="utf-8") as handle:
             handle.write("\n".join(table) + "\n")
             handle.flush()
@@ -168,6 +171,18 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
         self.assertEqual(len(lines), len(EXEC_DIRS), result.stdout)
         for path, line in zip(EXEC_DIRS, lines):
             self.assertIn("'%s' incorrectly mounted with 'noexec'" % path, line)
+
+    def test_qubes_home_without_noexec_is_a_deviation(self) -> None:
+        result = self._run_check([COMPLIANT], qubes=True, qubes_home=COMPLIANT_EXEC)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        lines = self._deviation_lines(result.stdout)
+        self.assertEqual(len(lines), 1, result.stdout)
+        self.assertIn("'%s' missing 'noexec'" % QUBES_HOME, lines[0])
+
+    def test_qubes_home_is_not_audited_elsewhere(self) -> None:
+        result = self._run_check([COMPLIANT], qubes_home=NONCOMPLIANT)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(QUBES_HOME, result.stdout)
 
     def test_noncompliant_options_flag_deviation(self) -> None:
         result = self._run_check([NONCOMPLIANT])

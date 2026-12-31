@@ -103,7 +103,7 @@ write_mounts_file() {
   local path
   ## style-ok: no-tmp-hardcode -- fixture mount table entry, not a temp file
   for path in /boot /boot/efi /run /dev /dev/shm /proc /sys /tmp /var/tmp /var/log \
-    /var/cache /var /usr /home /root /srv /media /mnt /opt /etc; do
+    /var/cache /var /usr /home /rw/home /root /srv /media /mnt /opt /etc; do
     printf '%s\n' "none ${path} tmpfs rw,nosuid,nodev,noexec,relatime 0 0"
   done > "${mounts_file}"
   printf '%s\n' "none ${qrpc_dir} tmpfs ${1} 0 0" >> "${mounts_file}"
