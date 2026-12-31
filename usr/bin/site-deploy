@@ -205,6 +205,8 @@ gated_head="$(git -C "${repo_dir}" rev-parse HEAD 2>/dev/null)" \
 ## the whole browser suite. Not under --check-only, which pushes nothing.
 if [ "${check_only}" != 'true' ]; then
    gate_branch="$(git -C "${repo_dir}" rev-parse --abbrev-ref HEAD)"
+   [ "${gate_branch}" != 'HEAD' ] \
+      || die 1 'detached HEAD: check out the publishing branch first'
    remote_tip="$(git -C "${repo_dir}" ls-remote -- "${remote}" "refs/heads/${gate_branch}" | cut -f1)" \
       || die 1 "cannot read ${remote}/${gate_branch}. Refusing to publish."
    if [ -n "${remote_tip}" ] \

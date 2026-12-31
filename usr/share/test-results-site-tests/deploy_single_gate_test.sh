@@ -77,7 +77,7 @@ cat > "${bin}/git" <<STUB
 #!/bin/bash
 for a in "\$@"; do
    if [ "\$a" = 'push' ]; then
-      printf '%s\n' "SITE_DEPLOY_SKIP=\${SITE_DEPLOY_SKIP:-unset}" > "${push_env}"
+      printf '%s\n' "SITE_DEPLOY_SKIP=\${SITE_DEPLOY_SKIP:-unset}" >> "${push_env}"
       exit 0
    fi
 done
@@ -102,8 +102,9 @@ else
    fail=$((fail + 1))
 fi
 
-check "site-deploy's own push suppresses the pre-push gate re-run (SITE_DEPLOY_SKIP=1)" \
-   "$(cat -- "${push_env}" 2>/dev/null || true)" "SITE_DEPLOY_SKIP=1"
+check "the dry run and the push both suppress the pre-push gate re-run (SITE_DEPLOY_SKIP=1)" \
+   "pushes:$(paste --serial --delimiters=, -- "${push_env}" 2>/dev/null || true):end" \
+   "pushes:SITE_DEPLOY_SKIP=1,SITE_DEPLOY_SKIP=1:end"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]
