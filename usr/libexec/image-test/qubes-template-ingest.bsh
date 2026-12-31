@@ -615,9 +615,9 @@ QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
 ##     can never observe "running" from within itself (network.target IS reached; the oneshot's own
 ##     start-job is the only pending one -- not a --network none effect).
 ##   - check_services_do: the failed/activating units are ALL environmental -- the verdict oneshot
-##     itself (activating; same self-reference), Qubes integration units with no Qubes host
-##     (qubes-input-sender-tablet@, sdwdate-gui-qubes-proxy-helper, qubes-notification-agent), and
-##     pipewire (no audio, headless). remount-secure's own unit is proven separately, below.
+##     itself (activating; same self-reference) and Qubes integration units with no Qubes host
+##     (qubes-input-sender-tablet@, sdwdate-gui-qubes-proxy-helper, qubes-notification-agent).
+##     Failed units reach the host in failed_units; remount-secure's own unit is proven separately, below.
 ##   - check_qubes_update_proxy_reachability: the ONE template-aware check the marker does NOT turn
 ##     green -- WITH the marker set it curls the live Qubes UpdatesProxy and (template branch) treats
 ##     an unreachable proxy as an ERROR. Standalone there is no sys-whonix / qubes-updates-proxy and

@@ -932,7 +932,10 @@ assert "verdict_script: the sentinel carries the failed_units field" \
 ## Run the emitted script with stubs: failed units of the system AND of the user manager are reported.
 vstub="${work}/vstub"
 mkdir --parents -- "${vstub}"
-printf '%s\n' "${vscript}" > "${vstub}/verdict"
+## Keep the guest's log out of the host's /var/log.
+printf '%s\n' "${vscript//\/var\/log\//"${vstub}/"}" > "${vstub}/verdict"
+assert "verdict run: the script under test writes no host log" \
+   test "$(grep --count --fixed-strings -- '/var/log/' "${vstub}/verdict")" = 0
 cat > "${vstub}/systemctl" <<'STUB'
 #!/bin/bash
 case "$*" in
