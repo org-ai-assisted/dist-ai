@@ -116,20 +116,21 @@ def hardened(folder):
 def check_upgrade(script):
     """A version that did only /home ran at boot. A plain run must not change /home."""
     failures = []
-    make_layout()
-    os.mkdir(STATUS_DIR)
-    with open(STATUS_DIR + '/_home', 'w', encoding='utf-8'):
-        pass
-    mounts = mounted_folders().count('/home')
     for options in ('nosuid,nodev,noexec', 'nosuid,nodev,exec'):
+        ## Anew for each case: a run leaves the mounts and status files of the new version.
+        make_layout()
+        os.mkdir(STATUS_DIR)
+        with open(STATUS_DIR + '/_home', 'w', encoding='utf-8'):
+            pass
+        mounts = mounted_folders().count('/home')
         mount('-o', 'remount,bind,' + options, '--target', '/home')
         before = hardened('/home')
         completed = remount_secure(script, '3')
         if completed.returncode != 0 or hardened('/home') != before:
             failures.append('/home with %s: a plain run exited %d, flags %d, then %d' % (
                 options, completed.returncode, before, hardened('/home')))
-    if mounted_folders().count('/home') != mounts:
-        failures.append('a plain run put a new mount on /home')
+        if mounted_folders().count('/home') != mounts:
+            failures.append('/home with %s: a plain run put a new mount on it' % options)
     completed = remount_secure(script, '--force', '3')
     for folder in ('/home', '/rw/home'):
         if completed.returncode != 0 or hardened(folder) != (
