@@ -77,7 +77,8 @@ check() {
   fi
 }
 
-## Prints the language settings that reach sudo (user) or the application (root).
+## Prints the language settings that reach sudo (user) or the application (root),
+## and the exit code if the tool fails, so that the comparison fails too.
 language_after() {
   local name uid
   name="$1"
@@ -87,7 +88,7 @@ language_after() {
     --setenv BASH_ENV "${work_dir}/stand-ins.bsh" --setenv HELPER_SCRIPTS_PATH "${HELPER_SCRIPTS_REPO}" \
     --setenv DISPLAY :0 --setenv SUDO_USER user --setenv LANG C.UTF-8 --unsetenv LC_ALL "$@" \
     bash "${HELPER_SCRIPTS_REPO}/usr/bin/${name}" env > "${work_dir}/env" 2> "${work_dir}/err" \
-    || { printf '%s\n' "${name} failed:"; cat -- "${work_dir}/err"; } >&2
+    || { printf '%s' "exit code $? "; cat -- "${work_dir}/err" >&2; }
   grep -E '^(LANG|LC_ALL)=' -- "${work_dir}/env" | sort | tr '\n' ' ' || true
 }
 
