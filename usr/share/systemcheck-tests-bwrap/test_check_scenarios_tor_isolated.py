@@ -72,6 +72,9 @@ class TestTorConfigIsolatedScenarios(ScenarioTestBase):
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('error'))
         self.assertIn('at least one error', r.joined())
+        ## The suggested command works for account user, without sudo.
+        self.assertIn('leaprun tor-verify-config', r.joined())
+        self.assertNotIn('sudo -u debian-tor', r.joined())
         self.assertEqual(r.exit_code, '1')
 
 

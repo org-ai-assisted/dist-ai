@@ -52,7 +52,7 @@ suites, strict skip policy) with:
 | check_tor_config            | yes | -   | yes | isolated (gateway marker): valid / invalid |
 | check_tor_running           | yes | -   | yes | isolated: running / not-running + templatevm skip |
 | check_tor_enabled           | yes | yes | -   | isolated: enabled / disabled + templatevm skip |
-| check_qubes_network_interface | yes | yes | yes | isolated: 7 branches (ok / daemon-fail / invalid-ip / no-netvm read failure / netvm-unset / netvm-ok / templatevm skip) |
+| check_qubes_network_interface | yes | yes | yes | isolated: 8 branches (ok / daemon-fail / invalid-ip / no-netvm read failure / other read failure / netvm-unset / netvm-ok / templatevm skip) |
 | check_qubes_vm_type         | yes | -   | yes | isolated: gateway/workstation ok + wrong-type + machine no-op |
 | check_qubes_persistent_mounts | - | yes | -   | isolated: each directory reported / other mount silent |
 | check_unrestricted_mode_in_template | - | yes | - | isolated: unrestricted / restricted / unknown |

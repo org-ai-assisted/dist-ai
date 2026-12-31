@@ -309,11 +309,12 @@ class TestUnwantedPackagesScenarios(ScenarioTestBase):
     ## Answers like dpkg-query: for a pattern, also packages that are not installed.
     MATCH_STUB = ('dpkg-query() {\n'
                   '  case "$*" in\n'
-                  '    *Package*" -- star* moon*")\n'
+                  '    *binary:Package*" -- star* moon*")\n'
                   '      printf "%s\\n" "install ok installed stardict"'
                   ' "unknown ok not-installed starplugin"'
                   ' "deinstall ok config-files moonold"'
-                  ' "install ok installed star-gtk" ;;\n'
+                  ' "install ok installed star-gtk"'
+                  ' "install ok installed starlib:i386" ;;\n'
                   '    *Package*) printf "%s\\n" "UNEXPECTED: $*" >&2 ;;\n'
                   '    *stardict) printf "%s\\n" "install ok installed" ;;\n'
                   '  esac\n'
@@ -328,7 +329,7 @@ class TestUnwantedPackagesScenarios(ScenarioTestBase):
             stubs=self.MATCH_STUB)
         self.assertCleanRun(r)
         self.assertNotIn('UNEXPECTED', r.stderr)
-        self.assertIn('installed: <code>stardict star-gtk</code>', r.joined())
+        self.assertIn('installed: <code>stardict star-gtk starlib:i386</code>', r.joined())
         self.assertEqual(r.exit_code, '1')
 
     def test_no_pattern_does_not_query_all_packages(self) -> None:

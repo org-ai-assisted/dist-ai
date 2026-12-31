@@ -13,7 +13,8 @@ Static checks that systemcheck's configuration files agree with its code:
     first field, which --ignore-failed-unit compares;
   * sudoers contains only the rules that something uses;
   * the AppArmor profile allows the files that the checks read;
-  * the journal ignore list hides only the known messages.
+  * the journal ignore list hides only the known messages;
+  * the installed man page documents every option of its source.
 """
 
 import os
@@ -59,6 +60,17 @@ class ConfigTestBase(SystemcheckTestBase):
         self.assertIsNotNone(match, f'privleap action {action!r} not found')
         assert match is not None
         return match.group(1)
+
+
+class TestManPage(ConfigTestBase):
+    def test_installed_man_page_has_every_option(self) -> None:
+        source = self.repo_file('man/systemcheck.1.ronn')
+        installed = self.repo_file(
+            'auto-generated-man-pages/systemcheck.1').replace('\\', '')
+        options = set(re.findall(r'--[a-z][a-z-]+', source))
+        self.assertIn('--test-audio', options)
+        self.assertLessEqual(
+            options, set(re.findall(r'--[a-z][a-z-]+', installed)))
 
 
 class TestShownCommands(ConfigTestBase):
