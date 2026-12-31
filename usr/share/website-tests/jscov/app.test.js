@@ -257,6 +257,7 @@ test("copy hint: closes when its button is hidden, or it shows again with the ne
   assert.equal(tip.__popoverOpen, false);
   assert.equal(watching(), undefined, "watches again only from the next opening");
   fire("mouseenter");
+  assert.equal(tip.__popoverOpen, true);
   watching().cb([{ isIntersecting: false }]);
   assert.equal(tip.__popoverOpen, false, "closes the second time too");
 });
