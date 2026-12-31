@@ -924,7 +924,8 @@ function tcc(secs, opts) {
   }).join("");
   const sections = secs.map((s) => {
     const h = s.id ? `<h3 id="${s.id}">${s.label}</h3>` : `<h3>${s.label}</h3>`;
-    return `<div class="tcc-section${s.active ? " active" : ""}"${s.sid ? ` id="${s.sid}"` : ""}>` +
+    return `<div class="tcc-section${s.active ? " active" : ""}"${s.sid ? ` id="${s.sid}"` : ""}` +
+      `${s.linkid ? ` data-tcc-linkid="${s.linkid}"` : ""}>` +
       `<div class="tcc-image">${s.icon || ""}</div><div class="tcc-title">${h}</div>` +
       `<div class="tcc-content">${s.body || ""}</div></div>`;
   }).join("");
@@ -1046,6 +1047,65 @@ test("linkid: controllers with the same linkid switch together, by tab number", 
   assert.equal(state(), "220000", "the keyboard does it too; a controller without that tab stays");
   click('.tcc-tab[href="#e1"]');
   assert.equal(state(), "220010", "a controller without linkid switches alone");
+});
+
+// A controller whose tabs carry a linkid of their own: named("a", "x y") has the tabs a0 (x), a1 (y).
+function named(id, links, opts) {
+  return tcc(links.split(" ").map((linkid, i) => ({ id: id + i, label: linkid, linkid, active: i === 0 })),
+    { id: id.toUpperCase(), ...opts });
+}
+
+test("linkid on the tabs: every sequence of clicks keeps the same tab open in both controllers", () => {
+  const w = load(named("a", "host template app") + named("b", "host template app"));
+  const pills = [...w.document.querySelectorAll(".tcc-tab")];
+  for (const first of pills) {
+    for (const second of pills) {
+      for (const third of pills) {
+        for (const pill of [first, second, third]) {
+          pill.dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+          const want = pills.indexOf(pill) % 3;
+          assert.deepEqual([openTab(w, "A"), openTab(w, "B")], [want, want], "after a click on " + pill.hash);
+        }
+      }
+    }
+  }
+});
+
+test("linkid on the tabs: links by name, whatever the number and order of the tabs", () => {
+  const w = load(named("a", "host template app") + named("b", "app host") + named("c", "other template"));
+  const state = () => ["A", "B", "C"].map((id) => openTab(w, id)).join("");
+  const click = (href) => w.document.querySelector(`.tcc-tab[href="${href}"]`)
+    .dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+  click("#a2");
+  assert.equal(state(), "200", "app is the first tab of B; C has no such tab");
+  click("#a1");
+  assert.equal(state(), "101", "B has no template tab and stays");
+  click("#b1");
+  assert.equal(state(), "011", "host is the first tab of A");
+});
+
+test("linkid on the tabs: a tab name wins over the number of the tab", () => {
+  const w = load(named("a", "x y", { linkid: "os" }) + named("b", "y x", { linkid: "os" }));
+  w.document.querySelector('.tcc-tab[href="#a1"]')
+    .dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+  assert.equal(openTab(w, "B"), 0);
+});
+
+test("linkid: the clicked controller stays in place when a linked one above it changes its height", () => {
+  const w = load(named("a", "x y") + named("b", "x y"));
+  const scrolled = [];
+  w.scrollBy = (o) => { scrolled.push(o); };
+  // B sits below A, whose second tab is 150px higher than its first.
+  w.document.getElementById("B").getBoundingClientRect = () => ({ top: 400 + 150 * openTab(w, "A") });
+  const click = (href) => w.document.querySelector(`.tcc-tab[href="${href}"]`)
+    .dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+  click("#b1");
+  assert.deepEqual(scrolled.map((o) => [o.top, o.behavior]), [[150, "instant"]]);
+  click("#a0");
+  assert.equal(scrolled.length, 1, "nothing above A changed, so nothing is scrolled");
+  w.document.querySelector("#B > .mininav > ul")
+    .dispatchEvent(new w.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+  assert.equal(scrolled.length, 2, "the keyboard does it too");
 });
 
 test("linkid: each controller starts on its own active tab", () => {
@@ -4143,13 +4203,15 @@ test("tab controller enhancement is skipped when the server pill count and secti
   assert.equal(ul.getAttribute("role"), null, "mismatch leaves the switcher un-enhanced (no role=tablist)");
 });
 
-test("tab click falls back to location.hash when history.replaceState throws", () => {
+test("tab click leaves the address alone when history.replaceState throws", () => {
+  // Safari and Firefox refuse too many calls. A hashchange would run later and undo a newer click.
   const w = load(tcc([{ id: "one", label: "One", active: true }, { id: "two", label: "Two" }]), {
     preEval: (win) => { win.history.replaceState = () => { throw new Error("blocked"); }; },
   });
   const pills = w.document.querySelectorAll(".mininav .tcc-tab");
   pills[1].dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
-  assert.equal(w.location.hash, "#two", "a throwing replaceState falls back to setting location.hash");
+  assert.equal(pills[1].getAttribute("aria-selected"), "true", "the tab opens");
+  assert.equal(w.location.hash, "", "no hashchange is caused");
 });
 
 test("tab keyboard: ArrowLeft and Home move/activate; a non-navigation key is ignored", () => {
