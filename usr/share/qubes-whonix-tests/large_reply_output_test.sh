@@ -73,6 +73,15 @@ test() {
    fi
    builtin test "$@"
 }
+## The state files of a real template must not decide the result.
+function [ {
+   case "$*" in
+      "-e /run/"*)
+         return 1
+         ;;
+   esac
+   builtin [ "$@"
+}
 source() {
    builtin source "${QUBES_WHONIX_REPO}$1"
 }
