@@ -445,9 +445,9 @@ stalemirror_noai="${workdir}/stalemirror-noai.git"
 git_quiet init --quiet --bare -- "${stalemirror_noai}"
 git_quiet -C "${stalemirror}/sub" remote set-url org-ai-assisted "file://${stalemirror_noai}"
 git_quiet -C "${stalemirror}/sub" remote set-url aa_mirror "file://${workdir}/no-such-mirror.git"
-run_preflight "${stalemirror}" >/dev/null
-if grep --quiet --fixed-strings -- "gitlink behind the published 'ai' tip" "${workdir}/out.txt" \
-   && ! grep --quiet --fixed-strings -- 'ls-remote failed' "${workdir}/out.txt"; then
+rc="$(run_preflight "${stalemirror}")"
+if [ "${rc}" -eq 0 ] \
+   && grep --quiet --fixed-strings -- "ok: no submodule gitlink trails its published 'ai' tip" "${workdir}/out.txt"; then
    pass "a dead other remote does not fail a fork without 'ai'"
 else
    fail "a dead other remote failed a fork that answered 'no ai'"
