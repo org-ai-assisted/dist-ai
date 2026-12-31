@@ -8,9 +8,11 @@
 ## gsudo-wl and gsudo-x must not change the language settings of the user,
 ## neither for sudo nor for the application.
 ##
-## They must also set a graphical password prompt for sudo, keep the variables
-## that select the icons, and give the application its own D-Bus session, which
-## must not start services as root.
+## They must also:
+## - use the graphical password prompt if there is no terminal, even without DISPLAY.
+## - set the variables that select the icons, but not take them from the user: they
+##   can make root load code.
+## - give the application its own D-Bus session, which must not start services as root.
 ##
 ## Runs both real tools as user and as uid 0 of an unprivileged bwrap namespace
 ## with an empty /run. The compositor, the mounts and xhost are stand-ins. No root, no
@@ -62,10 +64,13 @@ umount() {
 sudo() {
   if [ "$(id --user)" != '0' ]; then
     env
-    printf '%s\n' "SUDO_OPTION=$1"
+    printf '%s\n' "${@/#/SUDO_ARGUMENT=}"
   fi
 }
 STANDINS
+
+## Stand-in for /etc/profile, the trusted source of XDG_CONFIG_DIRS.
+printf '%s\n' 'export XDG_CONFIG_DIRS=/from-profile' > "${work_dir}/profile"
 
 fail=0
 
@@ -91,7 +96,9 @@ language_after() {
   name="$1"
   uid="$2"
   shift 2
-  bwrap --unshare-user --uid "${uid}" --gid "${uid}" --bind / / --dev /dev --proc /proc --tmpfs /run \
+  bwrap --new-session --unshare-user --uid "${uid}" --gid "${uid}" --bind / / --dev /dev --proc /proc --tmpfs /run \
+    --ro-bind "${work_dir}/profile" /etc/profile --setenv HOME "${work_dir}" \
+    --unsetenv XDG_CONFIG_DIRS --unsetenv QT_QPA_PLATFORMTHEME \
     --setenv BASH_ENV "${work_dir}/stand-ins.bsh" --setenv HELPER_SCRIPTS_PATH "${HELPER_SCRIPTS_REPO}" \
     --setenv DISPLAY :0 --setenv SUDO_USER user --setenv LANG C.UTF-8 --unsetenv LC_ALL \
     --unsetenv SUDO_ASKPASS --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/user-bus "$@" \
@@ -109,12 +116,22 @@ for name in gsudo-wl gsudo-x; do
       check "${name}: own D-Bus session" "$(grep '^DBUS_SESSION_BUS_ADDRESS=' -- "${work_dir}/env" | grep -c -v user-bus || true)" "1"
       check "${name}: D-Bus starts no services" "$(grep '^ACTIVATABLE=' -- "${work_dir}/env" | cut -d ' ' -f 1 || true)" \
         "ACTIVATABLE=org.freedesktop.DBus"
+      check "${name}: icons" "$(grep -E '^(QT_QPA_PLATFORMTHEME|XDG_CONFIG_DIRS)=' -- "${work_dir}/env" | sort | tr '\n' ' ' || true)" \
+        "QT_QPA_PLATFORMTHEME=lxqt XDG_CONFIG_DIRS=/from-profile "
       continue
     fi
     check "${name}: password prompt" "$(grep '^SUDO_ASKPASS=' -- "${work_dir}/env" || true)" "SUDO_ASKPASS=${askpass}"
-    check "${name}: icons" "$(grep '^SUDO_OPTION=' -- "${work_dir}/env" || true)" \
-      "SUDO_OPTION=--preserve-env=QT_QPA_PLATFORMTHEME,XDG_CONFIG_DIRS"
+    check "${name}: sudo uses the prompt without a terminal" \
+      "$(grep -c '^SUDO_ARGUMENT=--askpass$' -- "${work_dir}/env" || true)" "1"
+    check "${name}: takes no variables of the user to root" \
+      "$(grep '^SUDO_ARGUMENT=--preserve-env' -- "${work_dir}/env" || true)" ""
   done
+  ## 'script' provides the terminal.
+  BASH_ENV="${work_dir}/stand-ins.bsh" HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_REPO}" DISPLAY=:0 \
+    script --quiet --return --command "bash '${HELPER_SCRIPTS_REPO}/usr/bin/${name}' true" /dev/null \
+    < /dev/null > "${work_dir}/terminal" || true
+  check "${name}: sudo asks in the terminal if there is one" \
+    "$(grep -c '^SUDO_ARGUMENT=--askpass' -- "${work_dir}/terminal" || true) $(grep -c '^SUDO_ARGUMENT=true' -- "${work_dir}/terminal" || true)" "0 1"
 done
 
 check "the password prompt exists and is executable" "$([ -x "${askpass}" ] && printf '%s' yes)" "yes"
