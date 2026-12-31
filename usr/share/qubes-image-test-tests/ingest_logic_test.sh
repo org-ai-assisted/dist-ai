@@ -950,14 +950,13 @@ marker_mnt="${work}/marker-mnt"
 marker_units="${marker_mnt}/etc/systemd/system"
 marker_unit="${marker_units}/qubes-sysinit.service"
 marker_outside="${work}/marker-outside"
-mkdir --parents -- "${marker_units}" "${marker_mnt}/usr/lib/systemd/system"
-printf '%s\n' 'untouched' > "${marker_outside}"
+mkdir --parents -- "${marker_units}" "${marker_mnt}/usr/lib/systemd/system" "${marker_outside}"
 ln --symbolic -- "${marker_outside}" "${marker_unit}"
 qubes_ingest_mask_qubes "${marker_mnt}"
 assert "mask_qubes: qubes-sysinit.service is not masked or a symlink" \
    test ! -L "${marker_unit}"
-assert "mask_qubes: does not write through an image symlink" \
-   grep --quiet --line-regexp --fixed-strings -- 'untouched' "${marker_outside}"
+assert "mask_qubes: does not write through an image symlink to a directory" \
+   test -z "$(ls --almost-all -- "${marker_outside}")"
 assert "mask_qubes: the unit creates the TemplateVM marker" \
    grep --quiet --line-regexp --fixed-strings -- \
    'ExecStart=/usr/bin/touch -- /run/qubes/this-is-templatevm' "${marker_unit}"

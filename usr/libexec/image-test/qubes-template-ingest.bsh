@@ -281,8 +281,8 @@ qubes_ingest_mask_qubes() {
 qubes_ingest_mark_template() {
    local units="$1/etc/systemd/system"
    mkdir --parents -- "${units}/sysinit.target.wants"
-   ## 'install' replaces an existing file or symlink, never writes through it.
-   install --mode=0644 /dev/stdin "${units}/qubes-sysinit.service" <<'EOF'
+   ## --no-target-directory: replace an image symlink, never write into the directory it points to.
+   install --no-target-directory --mode=0644 -- /dev/stdin "${units}/qubes-sysinit.service" <<'EOF'
 [Unit]
 Description=mark the boot-tested image as a Qubes TemplateVM
 DefaultDependencies=no
