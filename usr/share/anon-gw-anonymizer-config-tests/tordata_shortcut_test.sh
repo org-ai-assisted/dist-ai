@@ -40,7 +40,7 @@ mkdir -- "${work_dir}/bin"
 for name in sudo gsudo-wl lxqt-sudo; do
   cat > "${work_dir}/bin/${name}" <<'STANDIN'
 #!/bin/bash
-printf '%s\n' "$(basename -- "$0") $*" >> "${CALL_LOG}"
+printf '<%s>' "$(basename -- "$0")" "$@" >> "${CALL_LOG}"
 STANDIN
   chmod +x -- "${work_dir}/bin/${name}"
 done
@@ -64,10 +64,10 @@ check_call() {
   fi
 }
 
-open_command='env XDG_CURRENT_DESKTOP=X-Generic xdg-open /var/lib/tor'
+open_command='<env><XDG_CURRENT_DESKTOP=X-Generic><xdg-open></var/lib/tor>'
 check_call "Wayland: gsudo-wl with a D-Bus session" \
-  "gsudo-wl dbus-run-session -- ${open_command}" WAYLAND_DISPLAY=wayland-0
+  "<gsudo-wl><dbus-run-session><-->${open_command}" WAYLAND_DISPLAY=wayland-0
 check_call "no Wayland: lxqt-sudo" \
-  "lxqt-sudo ${open_command}" --unset=WAYLAND_DISPLAY
+  "<lxqt-sudo>${open_command}" --unset=WAYLAND_DISPLAY
 
 exit "${fail}"
