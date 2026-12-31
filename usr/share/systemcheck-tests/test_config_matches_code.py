@@ -91,18 +91,16 @@ class TestShownCommands(ConfigTestBase):
             os.environ.get('HELPER_SCRIPTS_PATH', '').strip() or '/',
             'usr/sbin/anondate'))
         existing = set(re.findall(r'^\s+(--[a-z-]+)\)$', anondate, re.MULTILINE))
-        used = set(re.findall(
-            r'--[a-z-]+',
-            '\n'.join(re.findall(
-                r'^Command=/usr/sbin/anondate (.*)$',
-                self.repo_file('usr/lib/privleap/conf.d/systemcheck.conf'),
-                re.MULTILINE))))
+        used = set('\n'.join(re.findall(
+            r'^Command=/usr/sbin/anondate (.*)$',
+            self.repo_file('usr/lib/privleap/conf.d/systemcheck.conf'),
+            re.MULTILINE)).split())
         self.assertIn('--has-consensus', used)
         self.assertLessEqual(used, existing)
 
     def test_every_anondate_action_called_exists(self) -> None:
         code = read(os.path.join(self.dir, 'check_anondate.bsh'))
-        called = set(re.findall(r'leaprun "?(anondate-[\w${}-]+)', code))
+        called = set(re.findall(r'''leaprun ["']?(anondate-[\w${}-]+)''', code))
         self.assertTrue(called)
         for action in sorted(called):
             for status in ('verified', 'unverified'):
