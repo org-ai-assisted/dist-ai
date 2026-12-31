@@ -1051,7 +1051,7 @@ test("linkid: controllers with the same linkid switch together, by tab number", 
 
 // A controller whose tabs carry a linkid of their own: named("a", "x y") has the tabs a0 (x), a1 (y).
 function named(id, links, opts) {
-  return tcc(links.split(" ").map((linkid, i) => ({ id: id + i, label: linkid, linkid, active: i === 0 })),
+  return tcc(links.split(" ").map((linkid, i) => ({ id: id + i, label: "Tab " + id + i, linkid, active: i === 0 })),
     { id: id.toUpperCase(), ...opts });
 }
 
@@ -1082,13 +1082,20 @@ test("linkid on the tabs: links by name, whatever the number and order of the ta
   assert.equal(state(), "101", "B has no template tab and stays");
   click("#b1");
   assert.equal(state(), "011", "host is the first tab of A");
+  click("#a2");
+  assert.equal(state(), "201", "the third tab of A switches B, which has only two");
 });
 
 test("linkid on the tabs: a tab name wins over the number of the tab", () => {
-  const w = load(named("a", "x y", { linkid: "os" }) + named("b", "y x", { linkid: "os" }));
-  w.document.querySelector('.tcc-tab[href="#a1"]')
+  const w = load(named("a", "x y z", { linkid: "os" }) + named("b", "y x w", { linkid: "os" }));
+  const click = (href) => w.document.querySelector(`.tcc-tab[href="${href}"]`)
     .dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+  click("#a0");
+  assert.equal(openTab(w, "B"), 1);
+  click("#a1");
   assert.equal(openTab(w, "B"), 0);
+  click("#a2");
+  assert.equal(openTab(w, "B"), 0, "B has no tab z and does not open its third tab instead");
 });
 
 test("linkid: the clicked controller stays in place when a linked one above it changes its height", () => {
@@ -1105,7 +1112,9 @@ test("linkid: the clicked controller stays in place when a linked one above it c
   assert.equal(scrolled.length, 1, "nothing above A changed, so nothing is scrolled");
   w.document.querySelector("#B > .mininav > ul")
     .dispatchEvent(new w.KeyboardEvent("keydown", { key: "End", bubbles: true }));
-  assert.equal(scrolled.length, 2, "the keyboard does it too");
+  assert.equal(scrolled[1].top, 150, "the keyboard does it too");
+  click("#b0");
+  assert.equal(scrolled[2].top, -150, "back up when the one above becomes lower");
 });
 
 test("linkid: each controller starts on its own active tab", () => {
@@ -4209,7 +4218,9 @@ test("tab click leaves the address alone when history.replaceState throws", () =
     preEval: (win) => { win.history.replaceState = () => { throw new Error("blocked"); }; },
   });
   const pills = w.document.querySelectorAll(".mininav .tcc-tab");
-  pills[1].dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+  const click = new w.MouseEvent("click", { bubbles: true, cancelable: true });
+  pills[1].dispatchEvent(click);
+  assert.ok(click.defaultPrevented, "the browser does not follow the link either");
   assert.equal(pills[1].getAttribute("aria-selected"), "true", "the tab opens");
   assert.equal(w.location.hash, "", "no hashchange is caused");
 });
