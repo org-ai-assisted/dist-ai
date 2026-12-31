@@ -68,6 +68,9 @@ class TestPackageManagerWait(ScenarioTestBase):
     def test_text_names_the_limit(self) -> None:
         for wait_max, expected in (('1200', 'about 20 minutes at the latest'),
                                    ('1201', 'about 21 minutes at the latest'),
+                                   ## 2^64: not usable, so the default applies
+                                   ('18446744073709551616',
+                                    'about 20 minutes at the latest'),
                                    ('90', 'about 90 seconds at the latest')):
             with self.subTest(wait_max=wait_max):
                 r, _progress = self._run(BUSY_TWICE, wait_max)

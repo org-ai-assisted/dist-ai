@@ -50,13 +50,15 @@ class TestAudioScenarios(ScenarioTestBase):
 
     def test_verbose_alone_plays_no_sound(self) -> None:
         r = run_check_scenario(
-            self.check(FILE), 'check_audio',
-            env_setup='verbose=1\ntest_audio=false',
+            self.check(FILE), 'check_audio; echo "played=${played}"',
+            env_setup='verbose=1\ntest_audio=false\nplayed=no',
+            ## A variable, because check_audio discards the output of the player.
             stubs='has() { return 0; }\n'
-                  'timeout() { echo "PLAYED"; }\n'
-                  'pw-play() { echo "PLAYED"; }')
+                  'timeout() { played=yes; }')
         self.assertCleanRun(r)
-        self.assertNotIn('PLAYED', r.stdout)
+        self.assertIn('played=no', r.stdout)
+        ## Only this message: the check did not continue after it.
+        self.assertEqual(1, len(set(r.messages())), r.messages())
         self.assertIn('not using <code>--test-audio</code>', r.joined())
         self.assertEqual(r.exit_code, '0')
 

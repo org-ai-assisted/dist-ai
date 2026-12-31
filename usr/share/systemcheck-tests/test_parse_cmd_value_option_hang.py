@@ -117,10 +117,10 @@ class ParseCmdValueOptionHang(SystemcheckTestBase):
                 opt = f'--journal-ignore-{kind}'
                 out = run_sourced(
                     _parse_cmd_source(),
-                    f"parse_cmd_options {opt} 'a b' {opt} '' {opt} -c; "
+                    f"parse_cmd_options {opt} 'a b' {opt} '' {opt} $'\\nd\\n\\ne\\n' {opt} -c; "
                     f'printf "[%s]" "${{systemcheck_journal_ignore_{kind}_cli[@]}}"',
                     setup=_SETUP)
-                self.assertEqual('[a b][-c]', out)
+                self.assertEqual('[a b][d][e][-c]', out)
 
     def test_audio_is_tested_only_on_request(self) -> None:
         for args, expected in (('--verbose', 'unset'), ('--test-audio', 'true')):

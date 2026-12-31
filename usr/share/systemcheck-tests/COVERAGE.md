@@ -37,12 +37,12 @@ suites, strict skip policy) with:
 | Check | info | warning | error | notes |
 |-------|------|---------|-------|-------|
 | check_environment_variables | yes | yes | -   | + verbose-gating + both-channels assertions |
-| check_tempdir               | yes | yes | -   | all-correct / verbose-gating / var-wrong / var-unset / hostile-value-not-rendered / base-not-root / symlink-peruser / wrong-mode-peruser (stubbed id/stat/test) |
+| check_tempdir               | yes | yes | -   | all-correct / verbose-gating / var-wrong / var-unset / hostile-value-not-rendered / base-not-root / symlink-peruser / wrong-mode-peruser / variable and directory both wrong (stubbed id/stat/test) |
 | check_man                   | yes | yes | -   | |
 | check_dpkg                  | yes | -   | yes | error fails the run even when not verbose |
 | check_hostname              | yes | -   | yes | all-ok / all-wrong / single-field-wrong / machine-skip |
 | check_meta_packages         | yes | yes | -   | |
-| check_unwanted_packages     | yes | yes | -   | |
+| check_unwanted_packages     | yes | yes | -   | + name patterns |
 | check_user_sysmaint_split   | yes | -   | -   | Installed / Not installed + USER/SYSMAINT session |
 | check_grub_security         | yes | yes | -   | isolated: Enabled/Disabled + qubes/VM skip |
 | check_full_disk_encryption  | yes | -   | -   | isolated: Enabled/Partial/Disabled via fake crypt-check |
@@ -52,8 +52,13 @@ suites, strict skip policy) with:
 | check_tor_config            | yes | -   | yes | isolated (gateway marker): valid / invalid |
 | check_tor_running           | yes | -   | yes | isolated: running / not-running + templatevm skip |
 | check_tor_enabled           | yes | yes | -   | isolated: enabled / disabled + templatevm skip |
-| check_qubes_network_interface | yes | yes | yes | isolated: 6 branches (ok / daemon-fail / invalid-ip / netvm-unset / netvm-ok / templatevm skip) |
-| check_qubes_vm_type         | yes | yes | -   | isolated: gateway/workstation ok + wrong-type + machine no-op |
+| check_qubes_network_interface | yes | yes | yes | isolated: 7 branches (ok / daemon-fail / invalid-ip / no-netvm read failure / netvm-unset / netvm-ok / templatevm skip) |
+| check_qubes_vm_type         | yes | -   | yes | isolated: gateway/workstation ok + wrong-type + machine no-op |
+| check_qubes_persistent_mounts | - | yes | -   | isolated: each directory reported / other mount silent |
+| check_unrestricted_mode_in_template | - | yes | - | isolated: unrestricted / restricted / unknown |
+| check_ip_forwarding_disabled | yes | -  | yes | isolated: IPv4 / IPv6 enabled, disabled, no IPv6 support |
+| check_package_manager_running | yes | yes | - | finished in time / time limit, progress bar steps and text |
+| check_audio                 | yes | yes | -   | not requested / CI / no pw-play; isolated: no file / played / failed |
 | check_kernel_hardening_cmdline | yes | yes | -   | isolated: all-present / all-missing / each-token-individually-missing / substring-collision / qubes-info / empty-cmdline-info / verbose gating |
 | check_apt_repository        | yes | yes | -   | isolated: Enabled / Disabled / Legacy; Disabled fails even under --ci (security-update channel off is never masked) |
 
@@ -67,7 +72,7 @@ bubblewrap mount namespace and is applied to check_grub_security,
 check_full_disk_encryption, check_tirdad_module, check_secure_boot, the
 check_tor.* trio, and the check_qubes.* pair. STILL TODO (same harness, just more
 scenarios): check_stream_isolation, check_anondate, check_control_port_filter,
-check_network_interfaces, check_warrant_canary, check_unrestricted_mode_in_template.
+check_network_interfaces, check_warrant_canary.
 
 **G2. Checks that invoke a binary by absolute path (CLOSED).** A bash function
 stub only shadows bare names. `run_check_scenario_isolated` places a fake at the

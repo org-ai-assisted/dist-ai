@@ -146,7 +146,7 @@ class TestCiToleranceInjection(SystemcheckTestBase):
             'systemcheck_modules_load_ci_tolerance; '
             'printf "IGN=[%s] JRN=[%s]\\n" '
             '"$systemcheck_ignore_failed_units_cli" '
-            '"${systemcheck_journal_ignore_fixed_cli[*]}"',
+            '"$(printf "<%s>" "${systemcheck_journal_ignore_fixed_cli[@]}")"',
             setup=_tirdad_env(sb_rc, modules_load_failed, failed_modules,
                               rejected_count, other_failed_unit, ci=ci),
         )
@@ -160,20 +160,20 @@ class TestCiToleranceInjection(SystemcheckTestBase):
         ## does not filter).
         ign, _, jrn = out.partition(' JRN=')
         self.assertIn('systemd-modules-load.service', ign)
-        self.assertIn('systemd-modules-load', jrn)
-        self.assertIn('Key was rejected by service', jrn)
+        self.assertEqual(
+            '[<systemd-modules-load><Key was rejected by service>]', jrn)
 
     def test_non_ci_does_not_inject(self) -> None:
         out = self._inject('false', 0, True, ['tirdad'], 1)
-        self.assertEqual('IGN=[] JRN=[]', out)
+        self.assertEqual('IGN=[] JRN=[<>]', out)
 
     def test_ci_jitterentropy_also_failed_does_not_inject(self) -> None:
         out = self._inject('true', 0, True, ['tirdad', 'jitterentropy_rng'], 2)
-        self.assertEqual('IGN=[] JRN=[]', out)
+        self.assertEqual('IGN=[] JRN=[<>]', out)
 
     def test_ci_secure_boot_off_does_not_inject(self) -> None:
         out = self._inject('true', 1, True, ['tirdad'], 1)
-        self.assertEqual('IGN=[] JRN=[]', out)
+        self.assertEqual('IGN=[] JRN=[<>]', out)
 
 
 if __name__ == '__main__':

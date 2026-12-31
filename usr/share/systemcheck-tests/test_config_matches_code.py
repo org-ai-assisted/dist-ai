@@ -18,6 +18,7 @@ Static checks that systemcheck's configuration files agree with its code:
 
 import os
 import re
+import shlex
 import unittest
 
 from systemcheck_testlib import (
@@ -52,7 +53,7 @@ class ConfigTestBase(SystemcheckTestBase):
 
     def action_command(self, action: str) -> str:
         match = re.search(
-            r'^\[action:' + re.escape(action) + r'\]\nCommand=(.*)$',
+            r'^\[action:' + re.escape(action) + r'\]\n(?:#.*\n)*Command=(.*)$',
             self.repo_file('usr/lib/privleap/conf.d/systemcheck.conf'),
             re.MULTILINE)
         self.assertIsNotNone(match, f'privleap action {action!r} not found')
@@ -74,21 +75,24 @@ class TestShownCommands(ConfigTestBase):
                                  self.action_command(action))
 
     def test_failed_unit_listings_are_plain(self) -> None:
-        self.assertIn(' --plain ',
-                      self.action_command('read-systemctl-logs-failed-units'))
+        self.assertIn(
+            '--plain',
+            self.action_command('read-systemctl-logs-failed-units').split())
         user_command = re.search(
             r'machine_command_machine="(systemctl --user [^"]*)"',
             read(os.path.join(self.dir, 'check_services.bsh')))
         self.assertIsNotNone(user_command)
         assert user_command is not None
-        self.assertIn(' --plain ', user_command.group(1))
+        self.assertIn('--plain', user_command.group(1).split())
 
 
 class TestSudoers(ConfigTestBase):
     def test_only_rules_with_a_caller(self) -> None:
+        ## Only '## ' is a comment here: sudo also reads '#1000 ALL=...' and
+        ## '#include' as rules.
         rules = {line.strip()
                  for line in self.repo_file('etc/sudoers.d/systemcheck').splitlines()
-                 if line.strip() and not line.startswith('#')}
+                 if line.strip() and line != '##' and not line.startswith('## ')}
         self.assertEqual(SUDO_RULES, rules)
 
 
@@ -110,16 +114,21 @@ class TestAppArmor(ConfigTestBase):
 
 
 class TestJournalIgnoreList(ConfigTestBase):
-    """Reads the real configuration and compares it as log-checker does:
-    fixed strings, ignoring upper and lower case."""
+    """Filters with the real configuration and the same grep options as
+    log-checker."""
 
     def _ignored(self, line: str) -> bool:
         conf = os.path.join(self.dir, '..', '..', '..',
                             'etc/systemcheck.d/30_default.conf')
-        patterns = run_sourced(
-            [conf], 'printf "%s\\n" "${journal_ignore_fixed_list[@]}"')
-        self.assertTrue(patterns)
-        return any(p.lower() in line.lower() for p in patterns.splitlines())
+        kept = run_sourced(
+            [conf],
+            'printf "%s\\n" "${line}" '
+            '| { grep --invert-match --fixed-strings --ignore-case '
+            '"${journal_ignore_fixed_list[@]/#/--regexp=}" || true; } '
+            '| { grep --invert-match --extended-regexp --ignore-case '
+            '"${journal_ignore_patterns_list[@]/#/--regexp=}" || true; }',
+            setup=f'line={shlex.quote(line)}')
+        return kept == ''
 
     def test_known_messages_are_ignored(self) -> None:
         for line in (

@@ -399,7 +399,7 @@ class TestTempdirScenarios(ScenarioTestBase):
 
     def test_wrong_variable_and_unsafe_directory_are_both_reported(self) -> None:
         env = self.GOOD_ENV.replace('TEMPDIR=/tmp/user/1000',
-                                    'TEMPDIR=/tmp/elsewhere')
+                                    'TEMPDIR=/tmp/elsewhere')  # nosec B108
         r = run_check_scenario(
             self.check(self.FILE), 'check_tempdir', env_setup=env,
             stubs=self.ID + self.TEST_OK
@@ -412,7 +412,7 @@ class TestTempdirScenarios(ScenarioTestBase):
 
     def test_wrong_variable_alone_does_not_also_report_ok(self) -> None:
         env = self.GOOD_ENV.replace('TEMPDIR=/tmp/user/1000',
-                                    'TEMPDIR=/tmp/elsewhere')
+                                    'TEMPDIR=/tmp/elsewhere')  # nosec B108
         r = run_check_scenario(self.check(self.FILE), 'check_tempdir',
                                env_setup=env,
                                stubs=self.ID + self.STAT_OK + self.TEST_OK)
