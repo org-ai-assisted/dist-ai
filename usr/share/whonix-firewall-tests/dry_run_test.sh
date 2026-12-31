@@ -126,6 +126,18 @@ contains workstation-ip-list \
   'ip daddr 198.51.100.1 counter accept' \
   'ip daddr 203.0.113.5 counter accept'
 
+contains workstation-qubes \
+  'ip daddr 10.139.1.1 udp dport 53 counter accept' \
+  'ip daddr 10.139.1.2 udp dport 53 counter accept'
+
+contains gateway-qubes 'skuid 110 ct state new counter dnat to 127.0.0.1:9041'
+
+## Linux sends IPv4 packets to an IPv4-mapped IPv6 address, see ipv6_rules_test.sh.
+## Only a crafted packet matches such a rule.
+for ruleset in "${rulesets}"/*.nft; do
+  omits "$(basename -- "${ruleset}" .nft)" '::ffff:'
+done
+
 ## Only a router sends these, so they would be a way out for other data.
 for name in workstation-default workstation-tunnel workstation-ip-list timesync-gate-gateway timesync-gate-workstation; do
   contains "${name}" 'inet filter output icmpv6 type .*nd-neighbor-solicit'

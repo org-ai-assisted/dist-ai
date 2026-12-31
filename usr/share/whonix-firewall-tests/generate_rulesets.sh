@@ -60,9 +60,11 @@ cleanup() {
 trap cleanup EXIT
 
 ## $1: ruleset name. $2: gateway, workstation or host. $3: config.
+## Other arguments: files to create, for example the markers of Qubes.
 generate() {
   local name="$1" role="$2" config="${3:-}"
-  local root="${work_dir}/${name}" marker
+  local root="${work_dir}/${name}" marker file
+  shift "$(( $# < 3 ? $# : 3 ))"
   case "${role}" in
     gateway)
       marker=anon-gw-base-files/gateway
@@ -77,6 +79,10 @@ generate() {
   mkdir --parents -- "${root}/etc/whonix_firewall.d" "${root}/usr/local/etc/whonix_firewall.d" "${root}/run" "${root}/tmp" \
     "${root}/usr/share/${marker%/*}"
   touch -- "${root}/usr/share/${marker}"
+  for file in "$@"; do
+    mkdir --parents -- "${root}${file%/*}"
+    touch -- "${root}${file}"
+  done
   ln --symbolic -- usr/bin usr/sbin usr/lib usr/lib64 "${root}"
   cp -- "${firewall_repo}"/etc/whonix_firewall.d/*.conf "${root}/etc/whonix_firewall.d/"
   ## The settings of the user, on an installed system.
@@ -93,6 +99,7 @@ generate() {
     'systemcheck:x:106:106::/run/systemcheck:/bin/false' \
     'sdwdate:x:107:107::/run/sdwdate:/bin/false' \
     'updatesproxycheck:x:108:108::/run/updatesproxycheck:/bin/false' \
+    'vm-updates:x:110:110::/run/vm-updates:/bin/false' \
     'user:x:1000:1000::/home/user:/bin/false' \
     > "${root}/etc/passwd"
 
@@ -107,6 +114,8 @@ generate() {
     cat -- "${log}" >&2
     exit 1
   fi
+  ## The machine of the test may lack the user. The other users are numbers already.
+  sed --in-place --expression='s/skuid vm-updates/skuid 110/' -- "${work_dir}/${name}.nft"
   ## Only a complete ruleset gets its final name.
   mv -- "${work_dir}/${name}.nft" "${output_dir}/${name}.nft"
 }
@@ -116,9 +125,27 @@ generate gateway-vpn gateway 'VPN_FIREWALL=1'
 generate gateway-int-tif gateway 'INT_IF="eth1"
 INT_TIF="tun0"'
 generate gateway-no-socks gateway 'WORKSTATION_ALLOW_SOCKSIFIED=0'
+generate gateway-transparent gateway 'GATEWAY_TRANSPARENT_TCP=1
+GATEWAY_TRANSPARENT_DNS=1'
 generate workstation-default workstation
 generate workstation-tunnel workstation 'TUNNEL_FIREWALL_ENABLE=true'
 generate workstation-ip-list workstation 'outgoing_allow_ip_list="198.51.100.1 203.0.113.5"'
+## The interface of the tests, instead of vif*. The configuration is sourced, so a
+## function in it stands in for the program of Qubes.
+generate gateway-qubes gateway 'INT_IF="eth1"
+INT_TIF="eth1"' /usr/share/qubes/marker-vm /run/qubes/this-is-proxyvm
+generate gateway-qubes-transparent gateway 'INT_IF="eth1"
+INT_TIF="eth1"
+GATEWAY_TRANSPARENT_TCP=1
+GATEWAY_TRANSPARENT_DNS=1' /usr/share/qubes/marker-vm
+# shellcheck disable=SC2016
+generate workstation-qubes workstation 'qubesdb-read() {
+  case "$1" in
+    /qubes-primary-dns) echo 10.139.1.1 ;;
+    /qubes-secondary-dns) echo 10.139.1.2 ;;
+    *) return 1 ;;
+  esac
+}' /usr/share/qubes/marker-vm
 generate host-default host
 generate host-vpn host 'VPN_FIREWALL=1'
 
