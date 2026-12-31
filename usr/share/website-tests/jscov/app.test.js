@@ -207,7 +207,7 @@ test("code-select copy button: clicking marks .copied then clears (fallback path
 // A copy button at `box` ({left, right, top, bottom}) with a 216x30 hint in a 360px wide screen. The code
 // box around it is taller than any screen, so a hint placed by that box would miss the screen.
 function copyHint(box) {
-  const w = load('<span class="code-select" data-code="x">x</span>');
+  const w = load('<span class="code-select" data-code="x">x</span>', { preEval: captureIO });
   const cs = w.document.querySelector(".code-select"), tip = cs.querySelector(".tooltip2");
   cs.getBoundingClientRect = () => ({ left: 0, right: 1000, width: 1000, top: -20, bottom: 4000, height: 4020 });
   cs.querySelector(".cbutton").getBoundingClientRect =
@@ -244,6 +244,18 @@ test("copy hint: stays inside the screen at the left, right and top edge", () =>
   top.fire("mouseenter");
   assert.equal(top.tip.style.top, "58px", "below the button when there is no room above");
   assert.equal(top.tip.classList.contains("tip-below"), true);
+});
+
+test("copy hint: closes when its button is hidden, or it shows again with the next opening of the window", () => {
+  const { w, cs, tip, fire } = copyHint({ left: 130, right: 230, top: 300, bottom: 330 });
+  const watching = () => w.__ios.find((io) => io.seen.includes(cs.querySelector(".cbutton")));
+  assert.equal(watching(), undefined, "nothing to watch while it is closed");
+  fire("mouseenter");
+  watching().cb([{ isIntersecting: true }]);
+  assert.equal(tip.__popoverOpen, true, "a visible button keeps it");
+  watching().cb([{ isIntersecting: true }, { isIntersecting: false }]);
+  assert.equal(tip.__popoverOpen, false);
+  assert.equal(watching(), undefined, "watches again only from the next opening");
 });
 
 test("copy hint: closes on leave, scroll and resize, and stays after a copy until its timer ends", (t) => {
@@ -410,13 +422,8 @@ test("per-heading share: tap/click toggles a persistent .share-open; outside pre
   // reopen, Escape closes
   click();
   assert.ok(tip.classList.contains("share-open"), "reopened again");
-  const hint = tip.querySelector(".tooltip2");
-  tip.querySelector(".cbutton").dispatchEvent(new w.Event("mouseenter"));
-  assert.equal(hint.__popoverOpen, true, "the copy hint is open");
   w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  assert.ok(!tip.classList.contains("share-open"), "Escape closes the menu");
-  assert.equal(hint.__popoverOpen, false, "and the hint, or it shows again with the next opening");
-});
+  assert.ok(!tip.classList.contains("share-open"), "Escape closes the menu");});
 
 test("per-heading share: a 2nd tap with the trigger FOCUSED closes it (blur releases :focus-within) + aria-expanded tracks", () => {
   // The per-heading trigger is a <button>. On touch a tap leaves it focused, and .menu-wrapper is
@@ -5222,11 +5229,10 @@ function captureIO(w) {
     constructor(cb, opts) { this.cb = cb; this.opts = opts || {}; this.seen = []; w.__ios.push(this); }
     observe(t) { this.seen.push(t); }
     unobserve(t) { this.seen = this.seen.filter((x) => x !== t); }
-    disconnect() {}
+    disconnect() { this.seen = []; }
   };
 }
-// The warm-ahead observer is app.js's only IntersectionObserver; match it by its vertical
-// rootMargin and expose the lead in viewports so a test can pin it. Regression: a 1.5-viewport
+// Match the warm-ahead observer by its vertical rootMargin and expose the lead in viewports so a test can pin it. Regression: a 1.5-viewport
 // margin only warmed the image about to enter view on Firefox/Safari (their native lazy-load uses
 // a tiny margin), so below-fold images still popped in on scroll -- warm-ahead must lead by
 // several viewports to actually finish the fetch+decode first.
