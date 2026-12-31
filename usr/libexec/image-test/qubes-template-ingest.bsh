@@ -270,6 +270,8 @@ qubes_ingest_mask_qubes() {
    ## units run standalone (does NOT touch security-misc units).
    "${FIND:-find}" "${mnt}/usr/lib/systemd/system" "${mnt}/etc/systemd/system" \
       -type f -path '*.service.d/*' -name '*qubes*.conf' -delete 2>/dev/null || true
+   ## Loads a module that needs qubesdb; pipewire exits when it cannot start a configured module.
+   safe-rm --force -- "${mnt}/usr/share/pipewire/pipewire.conf.d/30_qubes.conf"
    qubes_ingest_mark_template "${mnt}"
 }
 

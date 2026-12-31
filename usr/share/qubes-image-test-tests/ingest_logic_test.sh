@@ -987,7 +987,13 @@ marker_unit="${marker_units}/qubes-sysinit.service"
 marker_outside="${work}/marker-outside"
 mkdir --parents -- "${marker_units}" "${marker_mnt}/usr/lib/systemd/system" "${marker_outside}"
 ln --symbolic -- "${marker_outside}" "${marker_unit}"
+pipewire_conf="${marker_mnt}/usr/share/pipewire/pipewire.conf.d"
+mkdir --parents -- "${pipewire_conf}"
+true > "${pipewire_conf}/30_qubes.conf"
+true > "${pipewire_conf}/50_other.conf"
 qubes_ingest_mask_qubes "${marker_mnt}"
+assert "mask_qubes: removes only the Qubes module config of pipewire" \
+   test "$(ls -- "${pipewire_conf}")" = 50_other.conf
 assert "mask_qubes: qubes-sysinit.service is not masked or a symlink" \
    test ! -L "${marker_unit}"
 assert "mask_qubes: does not write through an image symlink to a directory" \
