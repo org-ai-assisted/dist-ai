@@ -125,9 +125,10 @@ check "a second build does not mount again" \
 
 ## /rw is full during the first copy, and has room at the next build.
 large=/srv/large/store
-mkdir --parents -- "${large}" /rw/bind-dirs/srv/large
+mkdir --parents -- "${large}"
 head --bytes=1M /dev/zero > "${large}/content"
-mount -t tmpfs -o size=64k tmpfs /rw/bind-dirs/srv/large
+## With the source given, mount does not add the options of /rw from /etc/fstab.
+mount -t tmpfs -o remount,size=128k tmpfs /rw
 if step "${large}" 43_test; then
    fail "a failed copy is an error"
 else
@@ -135,11 +136,41 @@ else
 fi
 check "a failed copy leaves no directory that Qubes would bind" test ! -e "/rw/bind-dirs${large}"
 check "a failed copy leaves no config" test ! -e /rw/config/qubes-bind-dirs.d/43_test.conf
-mount -o remount,size=4m /rw/bind-dirs/srv/large
+mount -t tmpfs -o remount,size=16m tmpfs /rw
 step "${large}" 43_test
 check "the next build copies all content" test "$(stat --format='%s' -- "/rw/bind-dirs${large}/content")" = "1048576"
-check "the next build leaves no partial copy" test ! -e "/rw/bind-dirs${large}.partial"
+check "the next build leaves no partial copy" test -z "$(find /rw -name '*.partial')"
 umount -- "${large}"
+
+## A directory to keep can have any name, also that of a partial copy of another one.
+mkdir -- /srv/name /srv/name.partial
+step /srv/name.partial 44_test kept
+step /srv/name 45_test
+check "a directory named like a partial copy is kept" test -f /rw/bind-dirs/srv/name.partial/kept
+umount -- /srv/name /srv/name.partial
+
+## Two builds started together: the second one waits for the first one.
+mkdir -- /srv/turns
+exec {lock_fd}</rw
+flock "${lock_fd}"
+step /srv/turns 46_test {lock_fd}<&- &
+step_pid="$!"
+sleep 2
+check "a build waits while another one sets up its bind" test ! -e /rw/bind-dirs/srv/turns
+exec {lock_fd}<&-
+wait "${step_pid}"
+check "the build goes on after the other one" test -d /rw/bind-dirs/srv/turns
+umount -- /srv/turns
+
+config_suffix() (
+   # shellcheck source=../../../../../derivative-maker/help-steps/qubes-bind-dir.bsh
+   source "${helper}"
+   qubes_bind_dir_config_suffix "$1"
+)
+check "the config of the default repo folder has a readable name" \
+   test "$(config_suffix /srv/derivative-maker)" = "_srv_derivative-maker"
+check "each directory has a config of its own" \
+   test "$(printf '%s\n' "$(config_suffix /a_b/c)" "$(config_suffix /a/b_c)" "$(config_suffix /a/b%5Fc)" | sort --unique | wc --lines)" = "3"
 
 mount --make-rshared /
 shared=/srv/shared
