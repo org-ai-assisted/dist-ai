@@ -75,7 +75,7 @@ cat > "${work_dir}/profile" <<'PROFILE'
 if [ -z "$NOT_SET_ANYWHERE" ]; then
   export XDG_CONFIG_DIRS="/from-profile${XDG_CONFIG_DIRS:+:${XDG_CONFIG_DIRS}}"
 fi
-export XDG_DATA_DIRS="/data-from-profile${XDG_DATA_DIRS:+:${XDG_DATA_DIRS}}"
+export XDG_DATA_DIRS="${HOME}/data-from-profile${XDG_DATA_DIRS:+:${XDG_DATA_DIRS}}"
 export BROWSER="/browser-from-profile"
 case ":${PATH}:" in
   *:.:*) export XDG_CONFIG_DIRS="/current-directory-in-path" ;;
@@ -152,7 +152,7 @@ for name in gsudo-wl gsudo-x; do
         "QT_QPA_PLATFORMTHEME=lxqt XDG_CONFIG_DIRS=/from-profile "
       check "${name}: applications for files and links" \
         "$(grep -E '^(XDG_DATA_DIRS|BROWSER)=' -- "${work_dir}/env" | sort | tr '\n' ' ' || true)" \
-        "BROWSER=/browser-from-profile XDG_DATA_DIRS=/data-from-profile "
+        "BROWSER=/browser-from-profile XDG_DATA_DIRS=/root/data-from-profile "
       check "${name}: PATH unchanged" "$(grep -c '^PATH=.*from-profile' -- "${work_dir}/env" || true)" "0"
       continue
     fi
