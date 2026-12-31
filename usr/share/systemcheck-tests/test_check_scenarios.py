@@ -291,7 +291,7 @@ class TestUnwantedPackagesScenarios(ScenarioTestBase):
         r = run_check_scenario(self.check(self.FILE), 'check_unwanted_packages',
                                env_setup='systemcheck_unwanted_package="badpkg"\n'
                                          'qubes_detected=false',
-                               stubs='dpkg-query() { echo "install ok installed"; }')
+                               stubs='dpkg-query() { echo "install ok installed badpkg"; }')
         self.assertTrue(r.has_severity('warning'))
         self.assertIn('unwanted package', r.joined())
 
@@ -302,21 +302,21 @@ class TestUnwantedPackagesScenarios(ScenarioTestBase):
         r = run_check_scenario(self.check(self.FILE), 'check_unwanted_packages',
                                env_setup='systemcheck_unwanted_package="badpkg otherpkg"\n'
                                          'qubes_detected=false',
-                               stubs='dpkg-query() { echo "install ok installed"; }')
+                               stubs='dpkg-query() { printf "install ok installed %s\\n"'
+                                     ' badpkg otherpkg; }')
         self.assertTrue(r.has_severity('warning'))
         self.assertIn('installed: <code>badpkg otherpkg</code>', r.joined())
 
     ## Answers like dpkg-query: for a pattern, also packages that are not installed.
     MATCH_STUB = ('dpkg-query() {\n'
                   '  case "$*" in\n'
-                  '    *binary:Package*" -- star* moon*")\n'
+                  '    *binary:Package*" -- stardict star* moon*")\n'
                   '      printf "%s\\n" "install ok installed stardict"'
                   ' "unknown ok not-installed starplugin"'
                   ' "deinstall ok config-files moonold"'
                   ' "install ok installed star-gtk"'
                   ' "install ok installed starlib:i386" ;;\n'
-                  '    *Package*) printf "%s\\n" "UNEXPECTED: $*" >&2 ;;\n'
-                  '    *stardict) printf "%s\\n" "install ok installed" ;;\n'
+                  '    *) printf "%s\\n" "UNEXPECTED: $*" >&2 ;;\n'
                   '  esac\n'
                   '}')
 
@@ -400,7 +400,7 @@ class TestTempdirScenarios(ScenarioTestBase):
 
     def test_wrong_variable_and_unsafe_directory_are_both_reported(self) -> None:
         env = self.GOOD_ENV.replace('TEMPDIR=/tmp/user/1000',
-                                    'TEMPDIR=/tmp/elsewhere')  # nosec B108
+                                    'TEMPDIR=/tmp/elsewhere')
         r = run_check_scenario(
             self.check(self.FILE), 'check_tempdir', env_setup=env,
             stubs=self.ID + self.TEST_OK
@@ -413,7 +413,7 @@ class TestTempdirScenarios(ScenarioTestBase):
 
     def test_wrong_variable_alone_does_not_also_report_ok(self) -> None:
         env = self.GOOD_ENV.replace('TEMPDIR=/tmp/user/1000',
-                                    'TEMPDIR=/tmp/elsewhere')  # nosec B108
+                                    'TEMPDIR=/tmp/elsewhere')
         r = run_check_scenario(self.check(self.FILE), 'check_tempdir',
                                env_setup=env,
                                stubs=self.ID + self.STAT_OK + self.TEST_OK)

@@ -99,18 +99,23 @@ class TestQubesNetworkInterfaceIsolatedScenarios(ScenarioTestBase):
         self.assertIn('netvm', r.joined())
         self.assertEqual(r.exit_code, '1')
 
-    def test_unexpected_read_error_is_not_a_missing_netvm(self) -> None:
-        ## In sys-net, a missing netvm is fine. Any other failure is not.
-        r = run_check_scenario_isolated(
-            self.check(self.FILE), 'check_qubes_network_interface',
-            env_setup=('verbose=1\nvm_lower_case_short=machine\n'
-                       'GATEWAY_IP=qubesdb_read_failed\nqubes_vm_type=NetVM'),
-            stubs='qubesdb-read() { echo "permission denied"; return 7; }',
-            place=[('/run/qubes/this-is-netvm', '', False)])
-        self.assertCleanRun(r)
-        self.assertTrue(r.has_severity('error'))
-        self.assertIn('invalid data', r.joined())
-        self.assertEqual(r.exit_code, '1')
+    def test_unexpected_read_result_is_not_a_missing_netvm(self) -> None:
+        ## In sys-net, a missing netvm is fine. Any other failure is not, and
+        ## neither is a successful read that returns the error text.
+        for output, status in (('permission denied', 7),
+                               ('Failed to read /qubes-ip', 0)):
+            with self.subTest(output=output):
+                r = run_check_scenario_isolated(
+                    self.check(self.FILE), 'check_qubes_network_interface',
+                    env_setup=('verbose=1\nvm_lower_case_short=machine\n'
+                               'GATEWAY_IP=qubesdb_read_failed\n'
+                               'qubes_vm_type=NetVM'),
+                    stubs=f'qubesdb-read() {{ echo "{output}"; return {status}; }}',
+                    place=[('/run/qubes/this-is-netvm', '', False)])
+                self.assertCleanRun(r)
+                self.assertTrue(r.has_severity('error'))
+                self.assertIn('invalid data', r.joined())
+                self.assertEqual(r.exit_code, '1')
 
     def test_netvm_not_set_warns(self) -> None:
         ## Valid IPv4 passes the format check, but GATEWAY_IP is the
