@@ -38,7 +38,8 @@ class TestWarrantCanary(ScenarioTestBase):
             place.append((STAMP, stamp, False))
         r = run_check_scenario_isolated(
             self.check(self.FILE), 'check_warrant_canary',
-            env_setup='vm_lower_case_short=gateway\nVM=Whonix-Gateway\n'
+            env_setup='unset canary_run SYSTEMCHECK_HARDENED\n'
+                      'vm_lower_case_short=gateway\nVM=Whonix-Gateway\n'
                       'live_status_detected=false\nqubes_vm_persistence=\n' + env,
             stubs='leaprun() { return 0; }\n'
                   f"stat() {{ printf '{owner}\\t990\\t{owner}\\t990\\t644\\n'; }}\n"

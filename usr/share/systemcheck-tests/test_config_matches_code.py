@@ -113,8 +113,9 @@ class TestAppArmor(ConfigTestBase):
         profile = self.repo_file('etc/apparmor.d/usr.bin.systemcheck')
         forwarding = read(
             os.path.join(self.dir, 'check_ip_forwarding_disabled.bsh'))
-        paths = set(re.findall(r'/proc/sys/net/[\w/]+', forwarding))
-        self.assertEqual(2, len(paths), paths)
+        paths = set(re.findall(r'/proc/sys/net/[\w/*]+', forwarding))
+        paths |= {path.split('*')[0] for path in paths if '*' in path}
+        self.assertEqual(6, len(paths), paths)
         sounds = re.findall(
             r'audio_file="([^"]+)"',
             read(os.path.join(self.dir, 'check_audio.bsh')))
