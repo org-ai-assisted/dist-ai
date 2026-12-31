@@ -2468,12 +2468,6 @@ ws_func_cli_upgrade_detached() {
    return "${rc_val:-1}"
 }
 
-## CLI edition has NO user/sysmaint split (wiki/sysmaint): the functional battery runs ENTIRELY in
-## the `user` session -- check 2 (the boot-role=sysmaint assertion the CLI never satisfies) is
-## route-skipped and check 3 (upgrade-nonroot) is reassigned to the user session, so the battery
-## never transitions to sysmaint. This guard is the reboot_sysmaint_fn the battery takes; it fails
-## loud if a future sysmaint-session check ever reintroduces a reboot the CLI edition cannot do
-## (no boot-role=sysmaint in the cmdline, no sysmaint account to guestcontrol into).
 ## Restart the Workstation from its current disk (no snapshot restore), into the user session.
 ws_func_reboot_user() {
    vm="${ws}"
@@ -2493,6 +2487,12 @@ ws_func_reboot_user() {
       || die "${FAIL_RC}" "${ws}: guestcontrol not ready after the upgrade and a reboot"
 }
 
+## CLI edition has NO user/sysmaint split (wiki/sysmaint): the functional battery runs ENTIRELY in
+## the `user` session -- check 2 (the boot-role=sysmaint assertion the CLI never satisfies) is
+## route-skipped and check 3 (upgrade-nonroot) is reassigned to the user session, so the battery
+## never transitions to sysmaint. This guard is the reboot_sysmaint_fn the battery takes; it fails
+## loud if a future sysmaint-session check ever reintroduces a reboot the CLI edition cannot do
+## (no boot-role=sysmaint in the cmdline, no sysmaint account to guestcontrol into).
 cli_no_sysmaint_reboot() {
    die "${FAIL_RC}" "CLI functional battery must not reboot to sysmaint -- the CLI edition has no user/sysmaint split"
 }
