@@ -160,6 +160,7 @@ guest_mount="/mnt/shared"
 ## absent-safe: a host without the mirror skips this and the guest base stays on its normally-
 ## configured sources (generic for any image type / non-mirror host).
 mirror_dir="${DEBIAN_MIRROR_DIR:-/srv/debian-mirror}"
+bind_mount_tool="${dm_shared_apt_repo_bindir}/../libexec/dist-ai/bind-mount-into-folder"
 cache_mount="${repo_parent}/aptcache"
 
 usage() {
@@ -204,23 +205,15 @@ expose_cache() {
    ## case to guard here (a findmnt source-check is both unnecessary and hard to get right: --first-only
    ## reports the shadowed lower mount, a suffix compare over-matches, and an EBUSY umount is easy to
    ## mis-handle). Bind if not yet mounted.
-   if ! mountpoint --quiet -- "${cache_mount}" 2>/dev/null; then
-      ## The owner of the repo folder can swap in a symlink after the check above. So mount from
-      ## inside the checked folder, and with '--no-canonicalize', which refuses a symlink as target.
-      ## errexit is off in here, because of the '||' after the subshell.
-      (
-         cd -- "${repo_parent}" || die 1 "cannot enter '${repo_parent}'"
-         ## Not 'pwd -P': the one of bash prints the path of a folder that was swapped back after 'cd'.
-         [ "$(readlink -- /proc/self/cwd)" = "${repo_parent}" ] \
-            || die 1 "repo folder '${repo_parent}' is not a real path; refusing to mount there"
-         mkdir --parents -- "${cache_mount##*/}" || die 1 "cannot create '${cache_mount}'"
-         ## All options in one call: the mount is never writable, and a separate remount would follow
-         ## a symlink. 'nosymfollow' stops the guest's vboxsf from following a symlink inside the
-         ## mirror tree out to an arbitrary host file (the guest sources name the suites directly,
-         ## so a blocked suite-alias symlink is harmless).
-         sudo mount --no-canonicalize --options bind,ro,nosymfollow -- "${mirror_dir}" "${cache_mount##*/}"
-      ) || die 1 "cannot mount ${mirror_dir} on ${cache_mount}"
-   fi
+   ##
+   ## Mount in the mount namespace of the host (PID 1), which passes it on to all others: pam_namespace
+   ## gives each login and sudo one of its own, and a VBoxSVC that already runs keeps its own for the
+   ## VMs it starts.
+   ## The mount has 'nosymfollow', which stops the guest's vboxsf from following a symlink inside the
+   ## mirror tree out to an arbitrary host file (the guest sources name the suites directly,
+   ## so a blocked suite-alias symlink is harmless).
+   sudo nsenter --target 1 --mount -- "${bind_mount_tool}" "${mirror_dir}" "${repo_parent}" "${cache_mount##*/}" \
+      || die 1 "cannot mount ${mirror_dir} on ${cache_mount}"
    printf '%s\n' "${me}: exposed Debian mirror ${mirror_dir} -> ${cache_mount} ro,nosymfollow (guest: ${guest_mount}/aptcache)"
 }
 

@@ -169,11 +169,14 @@ assert "summary: other kernel bug shown" summary_has 'BUG: soft lockup - CPU#1'
 assert "summary: other kernel bug not called the vboxguest bug" test -z "$(summary_has 'issues/940' && printf '%s' found)"
 STUB_KERNEL_TEXT='WARNING: CPU: %d PID: %d at %s:%d %pS' run_exit 2 functional >/dev/null
 assert "summary: a bare message text of the kernel image is not a problem" summary_has 'no known problem message found'
-for text in 'Internal error: Unexpected alteration of l3 expression' 'chain length is 0' \
-   'string_is_utf8() called with NULL str but non-zero len.'; do
-   STUB_KERNEL_TEXT="BUG: ${text}" run_exit 2 functional >/dev/null
-   assert "summary: nft's own text is not a kernel problem: ${text}" summary_has 'no known problem message found'
+for text in 'BUG: Internal error: Unexpected alteration of l3 expression' 'BUG: chain length is 0' \
+   'BUG: string_is_utf8() called with NULL str but non-zero len.' 'Oops: md debug already started'; do
+   STUB_KERNEL_TEXT="${text}" run_exit 2 functional >/dev/null
+   assert "summary: text of a program is not a kernel problem: ${text}" summary_has 'no known problem message found'
 done
+STUB_KERNEL_TEXT="$(seq --format='BUG: Internal error: %g' 1500; printf '%s\n' 'Kernel panic - not syncing: real')" \
+   run_exit 2 functional >/dev/null
+assert "summary: many texts of a program do not hide a kernel panic" summary_has 'Kernel panic - not syncing: real'
 run_exit 2 functional fail >/dev/null
 assert "summary: unreadable memory is reported as UNKNOWN" summary_has 'Guest kernel: UNKNOWN'
 run_exit 2 functional empty-memory >/dev/null

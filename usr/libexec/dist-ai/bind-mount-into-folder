@@ -1,0 +1,36 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Usage: bind-mount-into-folder SOURCE FOLDER NAME
+## Bind-mount SOURCE read-only on FOLDER/NAME, unless something is mounted there. Run it as root.
+## FOLDER may belong to someone else, who can swap in a symlink at any time. So mount from inside
+## the checked folder, and with '--no-canonicalize', which refuses a symlink as target.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+source_dir="$1"
+folder="$2"
+name="$3"
+
+cd -- "${folder}"
+## Not 'pwd -P': the one of bash prints the path of a folder that was swapped back after 'cd'.
+if [ "$(readlink -- /proc/self/cwd)" != "${folder}" ]; then
+  printf '%s\n' "${0##*/}: ERROR: '${folder}' is not a real path; refusing to mount there" >&2
+  exit 1
+fi
+mkdir --parents -- "${name}"
+if mountpoint --quiet -- "${name}"; then
+  exit 0
+fi
+## All options in one call: the mount is never writable, and a separate remount would follow a symlink.
+mount --no-canonicalize --options bind,ro,nosymfollow -- "${source_dir}" "${name}"

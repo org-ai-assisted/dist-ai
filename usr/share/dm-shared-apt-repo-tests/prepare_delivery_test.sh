@@ -113,26 +113,34 @@ fi
 
 ## --- expose mounts as root: never on the target of a symlink ---------------------
 mkdir --parents -- "${tmp}/mirror" "${tmp}/bin" "${tmp}/victim"
-printf '%s\n' '#!/bin/bash' "printf '%s\\n' \"\$* in \${PWD}\" >> '${tmp}/sudo.log'" > "${tmp}/bin/sudo"
-chmod +x -- "${tmp}/bin/sudo"
+## A mount outside the namespace of PID 1 does not reach a VM of a VBoxSVC that already runs.
+cat > "${tmp}/bin/sudo" <<'EOF'
+#!/bin/bash
+[ "$1 $2 $3 $4 $5" = 'nsenter --target 1 --mount --' ] \
+   || { printf '%s\n' "not in the host namespace: $*" >&2; exit 1; }
+shift 5
+exec "$@"
+EOF
+printf '%s\n' '#!/bin/bash' "printf '%s\\n' \"mount \$* in \${PWD}\" >> '${tmp}/mount.log'" > "${tmp}/bin/mount"
+chmod +x -- "${tmp}/bin/sudo" "${tmp}/bin/mount"
 run_expose() {
    local rc=0
-   true > "${tmp}/sudo.log"
+   true > "${tmp}/mount.log"
    env PATH="${tmp}/bin:${PATH}" LOCAL_APT_REPOSITORY_BASE="${tmp}/base" DEBIAN_MIRROR_DIR="${tmp}/mirror" \
       "${subject}" expose >"${tmp}/out.log" 2>&1 || rc=$?
    printf '%s' "${rc}"
 }
 ln --symbolic -- "${tmp}/victim" "${tmp}/base/aptcache"
 rc="$(run_expose)"
-if [ "${rc}" != 0 ] && [ ! -s "${tmp}/sudo.log" ]; then
+if [ "${rc}" != 0 ] && [ ! -s "${tmp}/mount.log" ]; then
    ok "expose refuses a symlink as the mount target"
 else
-   bad "expose with a symlink as the mount target: rc=${rc}, root commands: $(cat -- "${tmp}/sudo.log")"
+   bad "expose with a symlink as the mount target: rc=${rc}, mounts: $(cat -- "${tmp}/mount.log")"
 fi
 unlink -- "${tmp}/base/aptcache"
 rc="$(run_expose)"
 ## Relative, not canonicalized and in one command: else a symlink swapped in after the check is followed.
-if [ "${rc}" = 0 ] && [ "$(cat -- "${tmp}/sudo.log")" = \
+if [ "${rc}" = 0 ] && [ "$(cat -- "${tmp}/mount.log")" = \
    "mount --no-canonicalize --options bind,ro,nosymfollow -- ${tmp}/mirror aptcache in ${tmp}/base" ]; then
    ok "expose mounts on a real folder, without following a late symlink"
 else
@@ -151,10 +159,10 @@ cd() {
 }
 EOF
 rc="$(BASH_ENV="${tmp}/swap-around-cd.bash" run_expose)"
-if [ "${rc}" != 0 ] && [ -e "${tmp}/swapped" ] && [ ! -s "${tmp}/sudo.log" ]; then
+if [ "${rc}" != 0 ] && [ -e "${tmp}/swapped" ] && [ ! -s "${tmp}/mount.log" ]; then
    ok "expose refuses a repo folder that was a symlink during 'cd'"
 else
-   bad "expose with a symlink during 'cd': rc=${rc}, root commands: $(cat -- "${tmp}/sudo.log")"
+   bad "expose with a symlink during 'cd': rc=${rc}, mounts: $(cat -- "${tmp}/mount.log")"
 fi
 
 printf '%s\n' '' "${pass_count} pass, ${fail_count} fail"
