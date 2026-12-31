@@ -53,7 +53,7 @@ class TestAnondate(ScenarioTestBase):
             f'{call}; echo "date=${{anondate_suggested_date:-}}"; '
             'echo "advice=${anondate_recommendation:+set}"; '
             'echo "debug=${anondate_debugging_information:-}"',
-            env_setup=f'verbose={verbose}\n'
+            env_setup=f'export LC_ALL=C\nverbose={verbose}\n'
                       'start_menu_instructions_system_first_part="Start Menu"',
             stubs=stubs, hide_dirs=['/run/qubes', '/usr/share/anon-gw-base-files'],
             place=place, nounset=True)
@@ -88,7 +88,7 @@ class TestAnondate(ScenarioTestBase):
         r = self._run('none')
         self.assertEqual([], r.records)
         self.assertIn('tor_consensus_status       : <code>none</code>', r.stdout)
-        self.assertRegex(r.stdout, r'date=.*20\d\d')
+        self.assertRegex(r.stdout, r'date=.*UTC')
         self.assertEqual('0', r.exit_code)
 
     def test_wrong_folder_owner_fails(self) -> None:
