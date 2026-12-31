@@ -5,11 +5,11 @@
 
 ## AI-Assisted
 
-## gsudo-wl and gsudo-x set LC_ALL=C for themselves. It must not reach the
-## application, which would then ignore the language of the user.
+## gsudo-wl and gsudo-x must not change the language settings of the user,
+## neither for sudo nor for the application.
 ##
-## Runs both real tools as uid 0 of an unprivileged bwrap namespace with an
-## empty /run. The compositor, the mounts and xhost are stand-ins. No root, no
+## Runs both real tools as user and as uid 0 of an unprivileged bwrap namespace
+## with an empty /run. The compositor, the mounts and xhost are stand-ins. No root, no
 ## network.
 
 set -o errexit
@@ -56,7 +56,9 @@ umount() {
   true
 }
 sudo() {
-  true
+  if [ "$(id --user)" != '0' ]; then
+    env
+  fi
 }
 STANDINS
 
@@ -75,16 +77,26 @@ check() {
   fi
 }
 
-for name in gsudo-wl gsudo-x; do
-  bwrap --unshare-user --uid 0 --gid 0 --bind / / --dev /dev --proc /proc --tmpfs /run \
+## Prints the language settings that reach sudo (user) or the application (root).
+language_after() {
+  local name uid
+  name="$1"
+  uid="$2"
+  shift 2
+  bwrap --unshare-user --uid "${uid}" --gid "${uid}" --bind / / --dev /dev --proc /proc --tmpfs /run \
     --setenv BASH_ENV "${work_dir}/stand-ins.bsh" --setenv HELPER_SCRIPTS_PATH "${HELPER_SCRIPTS_REPO}" \
-    --setenv LANG de_DE.UTF-8 --setenv DISPLAY :0 --setenv SUDO_USER user --unsetenv LC_ALL \
+    --setenv DISPLAY :0 --setenv SUDO_USER user --setenv LANG C.UTF-8 --unsetenv LC_ALL "$@" \
     bash "${HELPER_SCRIPTS_REPO}/usr/bin/${name}" env > "${work_dir}/env" 2> "${work_dir}/err" \
-    || { printf '%s\n' "${name} failed:"; cat -- "${work_dir}/err"; }
-  check "${name}: the application gets the language of the user" \
-    "$(grep '^LANG=' -- "${work_dir}/env" || true)" "LANG=de_DE.UTF-8"
-  check "${name}: the application does not get LC_ALL" \
-    "$(grep '^LC_ALL=' -- "${work_dir}/env" || true)" ""
+    || { printf '%s\n' "${name} failed:"; cat -- "${work_dir}/err"; } >&2
+  grep -E '^(LANG|LC_ALL)=' -- "${work_dir}/env" | sort | tr '\n' ' ' || true
+}
+
+for name in gsudo-wl gsudo-x; do
+  for uid in 1000 0; do
+    check "${name}, uid ${uid}: LANG only" "$(language_after "${name}" "${uid}")" "LANG=C.UTF-8 "
+    check "${name}, uid ${uid}: LC_ALL of the user" \
+      "$(language_after "${name}" "${uid}" --setenv LC_ALL POSIX)" "LANG=C.UTF-8 LC_ALL=POSIX "
+  done
 done
 
 exit "${fail}"
