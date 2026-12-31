@@ -5,9 +5,9 @@
 
 ## AI-Assisted
 
-## The 'Tor Data' shortcut must open the file manager as root under Wayland.
-## lxqt-sudo drops XDG_RUNTIME_DIR, so root cannot find the compositor, and
-## pcmanfm-qt exits without a window if there is no D-Bus session.
+## Under Wayland, the 'Tor Data' shortcut must open the folder in the admin mode
+## of the file manager. lxqt-sudo opens no window there: it drops
+## XDG_RUNTIME_DIR, so root cannot find the compositor.
 ##
 ## Runs the real script. The programs that need root or a display are
 ## stand-ins that record how they are called. No root, no network.
@@ -37,7 +37,7 @@ trap cleanup EXIT
 
 export CALL_LOG="${work_dir}/calls"
 mkdir -- "${work_dir}/bin"
-for name in sudo gsudo-wl lxqt-sudo; do
+for name in sudo gsudo-wl lxqt-sudo pcmanfm-qt; do
   cat > "${work_dir}/bin/${name}" <<'STANDIN'
 #!/bin/bash
 printf '<%s>' "$(basename -- "$0")" "$@" >> "${CALL_LOG}"
@@ -64,10 +64,10 @@ check_call() {
   fi
 }
 
-open_command='<env><XDG_CURRENT_DESKTOP=X-Generic><xdg-open></var/lib/tor>'
-check_call "Wayland: gsudo-wl with a D-Bus session" \
-  "<gsudo-wl><dbus-run-session><-->${open_command}" WAYLAND_DISPLAY=wayland-0
+check_call "Wayland: admin mode of the file manager" \
+  '<pcmanfm-qt><admin:///var/lib/tor>' WAYLAND_DISPLAY=wayland-0
 check_call "no Wayland: lxqt-sudo" \
-  "<lxqt-sudo>${open_command}" --unset=WAYLAND_DISPLAY
+  '<lxqt-sudo><env><XDG_CURRENT_DESKTOP=X-Generic><xdg-open></var/lib/tor>' \
+  --unset=WAYLAND_DISPLAY
 
 exit "${fail}"
