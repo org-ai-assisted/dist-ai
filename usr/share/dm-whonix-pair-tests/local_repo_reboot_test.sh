@@ -47,6 +47,7 @@ check_rc() {
   wait_guestcontrol_ready() { true; }
 }
 VBOXMANAGE='false'
+target='virtualbox'
 check_rc 'no Tor before the upgrade: inconclusive' "${SETUP_RC}" ws_func_tor_gate
 check_rc 'no Tor after the upgrade: failure' "${FAIL_RC}" ws_func_tor_gate upgraded
 check_rc 'no start after the upgrade: failure' "${FAIL_RC}" ws_func_reboot_user
