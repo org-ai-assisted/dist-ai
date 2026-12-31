@@ -109,13 +109,36 @@ run_isolated() {
       exec "$@"' bash "$@"
 }
 
+## The cases mostly wait for packets, so many fit on one CPU.
+max_parallel=8
+results="${WHONIX_FIREWALL_RULESETS}/results"
+mkdir -- "${results}"
+running=0
+for case_script in "${case_scripts[@]}"; do
+   if [ "${running}" -ge "${max_parallel}" ]; then
+      wait -n || true
+      running=$(( running - 1 ))
+   fi
+   (
+      case_rc=0
+      run_isolated "${case_script}" "$@" > "${results}/${case_script##*/}.log" 2>&1 || case_rc=$?
+      printf '%s\n' "${case_rc}" > "${results}/${case_script##*/}.rc"
+   ) &
+   running=$(( running + 1 ))
+done
+wait
+
 failed=0
 skipped=0
 env_unmet=0
 for case_script in "${case_scripts[@]}"; do
-   printf '%s\n' "== $(basename -- "${case_script}") =="
-   case_rc=0
-   run_isolated "${case_script}" "$@" || case_rc=$?
+   printf '%s\n' "== ${case_script##*/} =="
+   cat -- "${results}/${case_script##*/}.log"
+   ## No result file: the case was killed.
+   case_rc=1
+   if [ -s "${results}/${case_script##*/}.rc" ]; then
+      case_rc="$(cat -- "${results}/${case_script##*/}.rc")"
+   fi
    if [ "${case_rc}" -eq 77 ]; then
       skipped=$(( skipped + 1 ))
    elif [ "${case_rc}" -eq 78 ]; then
