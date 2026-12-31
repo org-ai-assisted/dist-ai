@@ -23,6 +23,9 @@ MARKER = '/run/qubes-marker'
 FSTAB = '/run/qubes-fstab'
 FSTAB_CONTENT = '/rw/home /home none noauto,bind,defaults 0 0\n'
 CONTROL = '/rw/control'
+## What the probe must say about a folder mounted with this option.
+FAULT_MESSAGE = {'suid': 'a setuid-root program works', 'dev': 'a device node works',
+                 'exec': 'a program runs', 'noexec': 'a program does not run'}
 NESTED = '/rw/home/tester/disk'
 LOGIN_MOUNT = '/var/tmp/tmp-inst'  # nosec B108
 ## Read now: the mounts made here can hide this folder.
@@ -35,7 +38,9 @@ MACHINE = ('/dev', '/var', '/usr', '/etc', '/opt', '/tmp', '/root', '/media',  #
 
 
 def mount(*argv):
-    subprocess.run(['mount', *argv], check=True)
+    ## A remount would add the options from the fstab of the machine.
+    subprocess.run(['mount', *argv], check=True,
+                   env={**os.environ, 'LIBMOUNT_FSTAB': '/dev/null'})
 
 
 def mounted_folders():
@@ -167,10 +172,12 @@ def main():
         if folder not in mounted_folders():
             mount('--bind', folder, folder)
         mount('-o', 'remount,bind,' + option, '--target', folder)
+        expected = '%s: %s' % (folder, FAULT_MESSAGE[option])
         found = [line for line in examine(level, LAYOUT).failures
-                 if line not in report.failures and line.startswith(folder)]
-        if not found:
-            failures.append('not detected: %s mounted with %s' % (folder, option))
+                 if line not in report.failures and line.startswith(folder + ':')]
+        if found != [expected]:
+            failures.append('%s mounted with %s: expected only "%s", found %s' % (
+                folder, option, expected, found))
         if option.startswith('no'):
             ## Not a folder of remount-secure.
             mount('-o', 'remount,bind,' + option[2:], '--target', folder)

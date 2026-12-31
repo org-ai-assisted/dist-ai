@@ -273,7 +273,8 @@ def check_planted(report, level, uid, roots, qubes):
             found = os.stat(folder)
             if found.st_uid != 0 or (found.st_mode & 0o022
                                      and not found.st_mode & stat.S_ISVTX):
-                ## An account could move away a setuid-root program planted here.
+                ## An account could move away a setuid-root program planted here. Out of
+                ## scope: an account that moves a parent folder during the test.
                 flags = os.statvfs(folder).f_flag
                 used = (not flags & os.ST_NOEXEC,
                         not flags & (os.ST_NOEXEC | os.ST_NOSUID),
