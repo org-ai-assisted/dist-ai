@@ -158,6 +158,12 @@ got_override="$(env "${wire_env[@]}" PATH="${override_dir}:${gap_path}" \
 check "override dir prepended to PATH wins over the checkout" \
    "${got_override}" "${override_dir}/sanitize-string"
 
+## The qubes-whonix subjects call stcat by its bare name.
+wire qubes-whonix
+qubes_whonix_tool="$(env "${wire_env[@]}" bash -c 'command -v sanitize-string' || true)"
+check "qubes-whonix: a bare helper resolves to the checkout" \
+   "${qubes_whonix_tool}" "${hs_dir}/usr/bin/sanitize-string"
+
 ## Case 4: an explicit-PATH suite keeps its hand-tuned ordering -- central must NOT inject.
 wire private-ai-config
 guard_path="$(wired_path)"

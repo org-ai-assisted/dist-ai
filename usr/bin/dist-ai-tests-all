@@ -737,6 +737,9 @@ wire() {
          ;;
       qubes-whonix)
          wire_env=( "QUBES_WHONIX_REPO=$( pkg_dir qubes-whonix )" )
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+         fi
          ;;
       whonix-firewall)
          ## DISTINCT from the whonix-firewall-leaktest netns suite below (same
