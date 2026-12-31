@@ -150,7 +150,10 @@ def main():
             ## Not a folder of remount-secure.
             mount('-o', 'remount,bind,' + option[2:], folder)
             continue
+        ## A hardened mount elsewhere that only names this folder as its source.
+        mount('-t', 'tmpfs', '-o', 'nosuid,nodev,noexec', folder, CONTROL)
         remount_secure(script, '--force', str(level))
+        subprocess.run(['umount', CONTROL], check=True)
         left = [line for line in examine(level, LAYOUT).failures
                 if line not in report.failures]
         if left:

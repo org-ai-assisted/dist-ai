@@ -115,8 +115,9 @@ def plant_and_use(folder, uid):
     try:
         ## The account can enter, but not replace what root writes.
         os.chown(private, 0, uid)
+        # codeql[py/overly-permissive-file]
         os.chmod(private, 0o750)  # nosec B103
-        program,setuid, device = (os.path.join(private, name) for name in 'psd')
+        program, setuid, device =(os.path.join(private, name) for name in 'psd')
         ## The account must be able to use them, else the test proves nothing.
         shutil.copyfile('/usr/bin/true', program)
         # codeql[py/overly-permissive-file]
