@@ -40,7 +40,7 @@ usage() {
   printf '%s\n' "usage: ${me} --repo-dir DIR [--dry-run]
 
   --repo-dir DIR   the local repo, e.g.
-                   /srv/derivative-maker/<slot>/aptrepo_local/kicksecure
+                   /srv/derivative-maker/<user>/<slot>/aptrepo_local/kicksecure
                    (build it with: dm-image-build --only-packages 'P...' --build-slot <slot>)
   --dry-run        refresh the package lists, show the plan, install nothing"
 }

@@ -6,8 +6,8 @@
 ## AI-Assisted
 
 ## dm-shared-apt-repo shares a built apt repo from dm's shared repo base under
-## /srv/derivative-maker. A laned build writes under /srv/derivative-maker/<slot>; a flat
-## build writes directly under /srv/derivative-maker. This READER must resolve ONE share base
+## /srv/derivative-maker/<user>. A laned build writes under its <slot> subfolder; a flat
+## build writes directly under it. This READER must resolve ONE share base
 ## (repo-path, attach, expose, cache-path all agree on it) matching whatever lane the build
 ## ACTUALLY used -- it must NOT follow an ambient dist_build_slot to a slot dir the build never
 ## populated (the flat-build + slotted-run 404 this guards). LOCAL_APT_REPOSITORY_BASE overrides
@@ -64,6 +64,13 @@ mkdir --parents -- "${tmp}/evil/aptrepo_local/whonix"          # a '..' escape t
 ## 1. LOCAL_APT_REPOSITORY_BASE overrides outright (slot + root ignored).
 got="$(LOCAL_APT_REPOSITORY_BASE=/custom/root dist_build_slot=ignored DM_SHARED_APT_REPO_ROOT="${tmp}" "${subject}" repo-path whonix 2>/dev/null || true)"
 if [ "${got}" = "/custom/root/aptrepo_local/whonix" ]; then pass "LOCAL_APT_REPOSITORY_BASE overrides outright"; else fail "override not honored (got '${got}')"; fi
+
+## 1b. The default folder is that of the build user: the caller of sudo for root, else the
+## user itself (SUDO_USER is then only who started it).
+expected_user="$(id --user --name)"
+[ "${EUID}" != "0" ] || expected_user="games"
+got="$(SUDO_USER=games "${subject}" repo-path whonix 2>/dev/null || true)"
+if [ "${got}" = "/srv/derivative-maker/${expected_user}/aptrepo_local/whonix" ]; then pass "default folder is per build user"; else fail "wrong default folder (got '${got}')"; fi
 
 ## 2. Slot set AND the slotted repo exists -> slotted (a laned build is matched).
 got="$(DM_SHARED_APT_REPO_ROOT="${tmp}" dist_build_slot=laned "${subject}" repo-path whonix 2>/dev/null || true)"

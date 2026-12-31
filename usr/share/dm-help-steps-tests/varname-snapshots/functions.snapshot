@@ -1342,15 +1342,15 @@ Optional Parameters:
                              concurrently. Name chars: [A-Za-z0-9_-]. Default: unset.
   --local-apt-repository-base [folder]
                            : Folder of the local APT repository. Absolute path, used as is, also with
-                             --build-slot. Default: /srv/derivative-maker, with --build-slot
-                             /srv/derivative-maker/<name>.
+                             --build-slot. Default: /srv/derivative-maker/<user>, with --build-slot
+                             /srv/derivative-maker/<user>/<name>.
   --connection [option]    : Select 'clearnet' for clearnet apt sources or 'onion' for onion apt sources.
   --repo [true|false]      : Enable or disable the derivative remote repository. Mandatory when building an image.
 
 Environment Variables:
   - local_apt_repository_base: Same as --local-apt-repository-base, which takes precedence.
     Examples:
-      local_apt_repository_base='/srv/derivative-maker/user'
+      local_apt_repository_base='/srv/my-apt-repo'
 
   - flavor_meta_packages_to_install: Define meta packages to be installed.
     Examples:

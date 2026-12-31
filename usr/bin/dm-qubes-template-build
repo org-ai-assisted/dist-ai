@@ -92,7 +92,7 @@ dir="${HOME}/qubes-builderv2"
 ## 'repo' is the raw selection; 'local_repo' is the derived gate (non-empty only for --repo local).
 repo=""
 local_repo=""
-local_repo_dir="/srv/derivative-maker/aptrepo_local"
+local_repo_dir="/srv/derivative-maker/$(id --user --name)/aptrepo_local"
 ## derivative-maker's local reprepro store publishes under this fixed codename (not a Debian
 ## suite), matching dm's own add-local-test-repo / create-local-temp-apt-repo. The apt stanza's
 ## Suites: and the dists/<codename>/ existence check both use it.

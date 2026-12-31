@@ -10,7 +10,7 @@
 ## build-steps.d/1200_prepare-build-machine's local_apt_repo_store_setup).
 ##
 ## CONTRACT. For EVERY input state the store (local_apt_repository_base, default
-## /srv/derivative-maker) must end up:
+## /srv/derivative-maker/<user>) must end up:
 ##   - a REAL directory, NEVER a symlink and never a non-directory -- reprepro
 ##     writes the store UNPRIVILEGED; a symlink redirects those writes THROUGH it
 ##     (e.g. into /etc) and a regular file makes reprepro fail "Not a directory";

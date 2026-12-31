@@ -82,8 +82,9 @@ local_apt_repo_sources_lib_src="${LOCAL_APT_REPO_SOURCES_LIB_SRC:-/usr/libexec/h
 ##     Must be ABSOLUTE and whitespace-free: a relative value, or a stray newline command
 ##     substitution would strip, would otherwise root a (sudo) mount at '/aptcache' or an
 ##     unintended tree (derivative-maker forbids whitespace in this base too, 05_load-config).
-##   - else, under repo_root (/srv/derivative-maker; DM_SHARED_APT_REPO_ROOT overrides for
-##     tests): prefer the slotted base <root>/<slot> ONLY when it holds a BUILT repo (an
+##   - else, under repo_root (/srv/derivative-maker/<user>, the build user as derivative-maker
+##     determines it: the caller of sudo for root; DM_SHARED_APT_REPO_ROOT overrides for
+##     tests). The repo of another user: set LOCAL_APT_REPOSITORY_BASE. Prefer the slotted base <root>/<slot> ONLY when it holds a BUILT repo (an
 ##     aptrepo_local subtree), else fall back to flat <root>. Keying on <slot>/aptrepo_local,
 ##     NOT the bare <slot> dir, matters: `expose` mkdir's <slot>/aptcache as a side effect,
 ##     so the bare slot dir can exist with no repo. A requested derivative ABSENT from the
@@ -92,7 +93,11 @@ local_apt_repo_sources_lib_src="${LOCAL_APT_REPO_SOURCES_LIB_SRC:-/usr/libexec/h
 ## populated slot dir degrades to flat (the flat-build + slotted-run 404 this fixes). The
 ## slot is trusted (same as dm's own --build-slot) but restricted to one safe path segment
 ## so it cannot traverse or escape repo_root into an attacker-writable path.
-repo_root="${DM_SHARED_APT_REPO_ROOT:-/srv/derivative-maker}"
+repo_user="$(id --user --name)"
+if [ "${EUID}" = "0" ] && [ -n "${SUDO_USER:-}" ]; then
+   repo_user="${SUDO_USER}"
+fi
+repo_root="${DM_SHARED_APT_REPO_ROOT:-/srv/derivative-maker/${repo_user}}"
 
 die() {
    printf '%s\n' "${me}: ERROR: ${2}" >&2

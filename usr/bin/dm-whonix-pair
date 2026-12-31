@@ -2641,8 +2641,8 @@ ws_func_enable_local_repo() {
    fi
    ## Resolve the HOST mirror path under the SAME base the orchestrator exposed + the attach used:
    ## this runs as the account (no dist_build_slot in env), so without the pinned --local-repo-base
-   ## cache-path would re-derive the slot-less /srv/derivative-maker/aptcache and miss a slotted
-   ## expose. The guest path (/mnt/shared/aptcache) is slot-independent, so it needs no base.
+   ## cache-path would derive /srv/derivative-maker/<this account>/aptcache and miss the expose in
+   ## the folder of the build user. The guest path (/mnt/shared/aptcache) is slot-independent, so it needs no base.
    host_cache="$(LOCAL_APT_REPOSITORY_BASE="${local_repo_base}" "${DM_SHARED_APT_REPO}" cache-path)"
    guest_cache="$("${DM_SHARED_APT_REPO}" guest-cache-path)"
    [ -d "${host_cache}" ] \

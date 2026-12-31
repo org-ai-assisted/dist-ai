@@ -49,16 +49,22 @@ if [ "${1:-}" = "step" ]; then
 fi
 
 if [ ! "${1:-}" = "inner" ]; then
-   rw_created="false"
    if [ ! -d /rw ]; then
+      # shellcheck disable=SC2317  # reached only via the EXIT trap
+      remove_rw() {
+         rmdir -- /rw
+      }
+      trap remove_rw EXIT
       mkdir -- /rw
-      rw_created="true"
    fi
-   inner_status=0
    unshare --mount --propagation private --pid --fork --kill-child --mount-proc -- \
-      "${BASH}" "${test_dir}/${BASH_SOURCE[0]##*/}" inner || inner_status="$?"
-   [ "${rw_created}" = "false" ] || rmdir -- /rw
-   exit "${inner_status}"
+      "${BASH}" "${test_dir}/${BASH_SOURCE[0]##*/}" inner
+   exit 0
+fi
+
+if [ ! "$$" = "1" ]; then
+   printf '%s\n' "FATAL: 'inner' mounts over /run, /rw and /srv: only for the namespace made above." >&2
+   exit 1
 fi
 
 step() {
@@ -89,8 +95,9 @@ done
 ## '/' stays private, as in an App Qube: a mount of PID 1 does not reach a step
 ## that runs already.
 
-store=/srv/derivative-maker
-persistent=/rw/bind-dirs/srv/derivative-maker
+## Not the real store: that one can be a mount already, which a count would include.
+store=/srv/qubes-bind-dir-test
+persistent=/rw/bind-dirs/srv/qubes-bind-dir-test
 config=/rw/config/qubes-bind-dirs.d/41_test.conf
 mkdir -- "${store}"
 chown 1:1 -- "${store}"
@@ -150,8 +157,10 @@ check "after a reboot: the config names the directory" \
    test "$(cat -- "${config}")" = "binds+=( '${store}' )"
 check "after a reboot: Qubes finds the content to bind" test -f "${persistent}/new"
 
+check "1200 persists the local apt repo stores of all users with one bind" \
+   grep --quiet --line-regexp --fixed-strings '         persistent_directory="/srv/derivative-maker"' "${prepare}"
 check "1200 persists the local apt repo store" \
-   grep --quiet --extended-regexp '^ +qubes_bind_dir_persist "\$\{local_apt_repository_base\}"' "${prepare}"
+   grep --quiet --extended-regexp '^ +qubes_bind_dir_persist "\$\{persistent_directory\}"' "${prepare}"
 check "1200 persists the approx cache" \
    grep --quiet --extended-regexp '^ +qubes_bind_dir_persist /var/cache/approx-derivative-maker ' "${prepare}"
 
