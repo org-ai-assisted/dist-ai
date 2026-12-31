@@ -8,6 +8,10 @@
 ## gsudo-wl and gsudo-x must not change the language settings of the user,
 ## neither for sudo nor for the application.
 ##
+## They must also set a graphical password prompt for sudo, keep the variables
+## that select the icons, and give the application its own D-Bus session, which
+## must not start services as root.
+##
 ## Runs both real tools as user and as uid 0 of an unprivileged bwrap namespace
 ## with an empty /run. The compositor, the mounts and xhost are stand-ins. No root, no
 ## network.
@@ -58,6 +62,7 @@ umount() {
 sudo() {
   if [ "$(id --user)" != '0' ]; then
     env
+    printf '%s\n' "SUDO_OPTION=$1"
   fi
 }
 STANDINS
@@ -77,6 +82,8 @@ check() {
   fi
 }
 
+askpass="${HELPER_SCRIPTS_REPO}/usr/libexec/helper-scripts/sudo-askpass-gui"
+
 ## Prints the language settings that reach sudo (user) or the application (root),
 ## and the exit code if the tool fails, so that the comparison fails too.
 language_after() {
@@ -86,8 +93,9 @@ language_after() {
   shift 2
   bwrap --unshare-user --uid "${uid}" --gid "${uid}" --bind / / --dev /dev --proc /proc --tmpfs /run \
     --setenv BASH_ENV "${work_dir}/stand-ins.bsh" --setenv HELPER_SCRIPTS_PATH "${HELPER_SCRIPTS_REPO}" \
-    --setenv DISPLAY :0 --setenv SUDO_USER user --setenv LANG C.UTF-8 --unsetenv LC_ALL "$@" \
-    bash "${HELPER_SCRIPTS_REPO}/usr/bin/${name}" env > "${work_dir}/env" 2> "${work_dir}/err" \
+    --setenv DISPLAY :0 --setenv SUDO_USER user --setenv LANG C.UTF-8 --unsetenv LC_ALL \
+    --unsetenv SUDO_ASKPASS --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/user-bus "$@" \
+    bash "${HELPER_SCRIPTS_REPO}/usr/bin/${name}" sh -c 'env; busctl --user --activatable --no-legend list | sed "s/^/ACTIVATABLE=/"' > "${work_dir}/env" 2> "${work_dir}/err" \
     || { printf '%s' "exit code $? "; cat -- "${work_dir}/err" >&2; }
   grep -E '^(LANG|LC_ALL)=' -- "${work_dir}/env" | sort | tr '\n' ' ' || true
 }
@@ -97,7 +105,18 @@ for name in gsudo-wl gsudo-x; do
     check "${name}, uid ${uid}: LANG only" "$(language_after "${name}" "${uid}")" "LANG=C.UTF-8 "
     check "${name}, uid ${uid}: LC_ALL of the user" \
       "$(language_after "${name}" "${uid}" --setenv LC_ALL POSIX)" "LANG=C.UTF-8 LC_ALL=POSIX "
+    if [ "${uid}" = '0' ]; then
+      check "${name}: own D-Bus session" "$(grep '^DBUS_SESSION_BUS_ADDRESS=' -- "${work_dir}/env" | grep -c -v user-bus || true)" "1"
+      check "${name}: D-Bus starts no services" "$(grep '^ACTIVATABLE=' -- "${work_dir}/env" | cut -d ' ' -f 1 || true)" \
+        "ACTIVATABLE=org.freedesktop.DBus"
+      continue
+    fi
+    check "${name}: password prompt" "$(grep '^SUDO_ASKPASS=' -- "${work_dir}/env" || true)" "SUDO_ASKPASS=${askpass}"
+    check "${name}: icons" "$(grep '^SUDO_OPTION=' -- "${work_dir}/env" || true)" \
+      "SUDO_OPTION=--preserve-env=QT_QPA_PLATFORMTHEME,XDG_CONFIG_DIRS"
   done
 done
+
+check "the password prompt exists and is executable" "$([ -x "${askpass}" ] && printf '%s' yes)" "yes"
 
 exit "${fail}"
