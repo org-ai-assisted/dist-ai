@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 """Runs the real remount-secure on the mounts of a Qubes App Qube, then tests what a
-non-root account can still do. Usage: remount_secure_behaviour.py SCRIPT LEVEL
+non-root account can still do. Usage: remount_secure_behaviour.py SCRIPT LEVEL|upgrade
 
 Started by remount_secure_behaviour_test.sh in a mount namespace of its own. Needs no Qubes:
 the mounts are made here."""
@@ -23,6 +23,7 @@ MARKER = '/run/qubes-marker'
 FSTAB = '/run/qubes-fstab'
 FSTAB_CONTENT = '/rw/home /home none noauto,bind,defaults 0 0\n'
 CONTROL = '/rw/control'
+STATUS_DIR = '/run/remount-secure'
 ## What the probe must say about a folder mounted with this option.
 FAULT_MESSAGE = {'suid': 'a setuid-root program works', 'dev': 'a device node works',
                  'exec': 'a program runs', 'noexec': 'a program does not run'}
@@ -107,8 +108,47 @@ def examine(level, roots):
     return report
 
 
+def hardened(folder):
+    wanted = os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
+    return os.statvfs(folder).f_flag & wanted
+
+
+def check_upgrade(script):
+    """A version that did only /home ran at boot. A plain run must not change /home."""
+    failures = []
+    make_layout()
+    os.mkdir(STATUS_DIR)
+    with open(STATUS_DIR + '/_home', 'w', encoding='utf-8'):
+        pass
+    mounts = mounted_folders().count('/home')
+    for options in ('nosuid,nodev,noexec', 'nosuid,nodev,exec'):
+        mount('-o', 'remount,bind,' + options, '--target', '/home')
+        before = hardened('/home')
+        completed = remount_secure(script, '3')
+        if completed.returncode != 0 or hardened('/home') != before:
+            failures.append('/home with %s: a plain run exited %d, flags %d, then %d' % (
+                options, completed.returncode, before, hardened('/home')))
+    if mounted_folders().count('/home') != mounts:
+        failures.append('a plain run put a new mount on /home')
+    completed = remount_secure(script, '--force', '3')
+    for folder in ('/home', '/rw/home'):
+        if completed.returncode != 0 or hardened(folder) != (
+                os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC):
+            failures.append('--force exited %d, flags of %s: %d' % (
+                completed.returncode, folder, hardened(folder)))
+    return failures
+
+
 def main():
     script = os.open(sys.argv[1], os.O_RDONLY)
+    if sys.argv[2] == 'upgrade':
+        os.umask(0o022)
+        found = check_upgrade(script)
+        for failure in found:
+            print('FAIL: upgrade: %s' % failure, file=sys.stderr)
+        if not found:
+            print('PASS: upgrade: a plain run leaves /home as it is')
+        sys.exit(1 if found else 0)
     level = int(sys.argv[2])
     failures = []
     os.umask(0o022)
