@@ -17,6 +17,7 @@ set -o errtrace
 shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
+umask 0022
 
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -94,6 +95,11 @@ check "_apt can read the store of games" as_user _apt ls -- "${parent}/games/apt
 # shellcheck disable=SC2016  ## literal source text
 check "the default folder is per user, then per slot" grep --quiet --fixed-strings \
   '"/srv/derivative-maker/${user_name}${dist_build_slot:+/${dist_build_slot}}"' "${dm_checkout}/variables.d/05_load-config.bsh"
+
+## dm-upgrade-from-local-repository can read the repo of another user, but not change its modes.
+# shellcheck disable=SC2016  ## literal source text
+check "create-local-apt-repo changes the modes as root" refused grep --quiet --extended-regexp \
+  '^ *(chmod|find) .*"\$\{dist_apt_repository_folder\}"' "${dm_checkout}/help-steps/create-local-apt-repo"
 
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2

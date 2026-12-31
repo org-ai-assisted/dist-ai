@@ -161,6 +161,8 @@ check "1200 persists the local apt repo stores of all users with one bind" \
    grep --quiet --line-regexp --fixed-strings '         persistent_directory="/srv/derivative-maker"' "${prepare}"
 check "1200 persists the local apt repo store" \
    grep --quiet --extended-regexp '^ +qubes_bind_dir_persist "\$\{persistent_directory\}"' "${prepare}"
+check "1200 mounts in the namespace of its caller, so that the next steps see it" \
+   grep --quiet --line-regexp --fixed-strings 'dist_build_keep_mount_namespace="true"' "${prepare}"
 check "1200 persists the approx cache" \
    grep --quiet --extended-regexp '^ +qubes_bind_dir_persist /var/cache/approx-derivative-maker ' "${prepare}"
 
