@@ -20,6 +20,7 @@ import mount_behaviour
 UID = 61999
 MARKER = '/run/qubes-marker'
 CONTROL = '/rw/control'
+LOGIN_MOUNT = '/var/tmp/tmp-inst'  # nosec B108
 ## Read now: the mounts made here can hide this folder.
 ACCOUNT_SOURCE = mount_behaviour.account_source()
 ## The folders made here. The machine below can have writable folders of its own.
@@ -33,9 +34,19 @@ def mount(*argv):
     subprocess.run(['mount', *argv], check=True)
 
 
+def mounted_folders():
+    with open('/proc/self/mounts', encoding='utf-8') as handle:
+        return [line.split(' ')[1] for line in handle]
+
+
 def make_layout():
     ## Shared, as at boot: a mount on /rw/home then also lands on /home.
     mount('--make-rshared', '/')
+    ## pam_namespace mounts it at login, with the options that /var/tmp has then. A login is
+    ## after remount-secure at boot, but the one that started this test was before it.
+    for folder in mounted_folders():
+        if folder == LOGIN_MOUNT:
+            subprocess.run(['umount', LOGIN_MOUNT], check=True)
     mount('-t', 'tmpfs', '-o', 'nosuid,nodev,mode=755', 'tmpfs', '/run')
     mount('-t', 'tmpfs', '-o', 'nosuid,nodev,mode=755', 'tmpfs', '/rw')
     ## Without any flag: remount-secure must add all.
@@ -59,11 +70,6 @@ def remount_secure(script, *argv):
     return subprocess.run(['bash', '/proc/self/fd/%d' % script, *argv],
                           capture_output=True, text=True, check=False, env=env,
                           pass_fds=(script,))
-
-
-def mount_count():
-    with open('/proc/self/mounts', encoding='utf-8') as handle:
-        return len(handle.readlines())
 
 
 def examine(level, roots):
@@ -106,11 +112,12 @@ def main():
     checked = remount_secure(script, '--check', str(level))
     if checked.returncode != 0:
         failures.append('--check exited %d:\n%s' % (checked.returncode, checked.stdout))
-    before = mount_count()
+    before = len(mounted_folders())
     for argv in ((str(level),), ('--force', str(level))):
         remount_secure(script, *argv)
-    if mount_count() != before:
-        failures.append('running again added mounts: %d, then %d' % (before, mount_count()))
+    after = len(mounted_folders())
+    if after != before:
+        failures.append('running again changed the mounts: %d, then %d' % (before, after))
 
     ## Each fault must be found, else the probe for it is blind.
     faults = {1: (('suid', '/srv'), ('dev', '/srv')),

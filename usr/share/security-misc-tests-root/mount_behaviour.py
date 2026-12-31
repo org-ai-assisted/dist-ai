@@ -112,11 +112,15 @@ def plant_and_use(folder, uid):
     try:
         os.chown(private, uid, uid)
         program, setuid, device = (os.path.join(private, name) for name in 'psd')
+        ## The account must be able to use them, else the test proves nothing.
         shutil.copyfile('/usr/bin/true', program)
+        # codeql[py/overly-permissive-file]
         os.chmod(program, 0o755)  # nosec B103
         shutil.copyfile('/usr/bin/id', setuid)
+        # codeql[py/overly-permissive-file]
         os.chmod(setuid, 0o4755)  # nosec B103
         os.mknod(device, 0o020600, os.makedev(1, 3))
+        # codeql[py/overly-permissive-file]
         os.chmod(device, 0o666)  # nosec B103
         ## Entered by descriptor, because a parent folder can be closed for the account.
         handle = os.open(private, os.O_PATH)
@@ -163,7 +167,7 @@ def use_as_account(roots):
         ['/usr/bin/find', *roots, '(', '-path', '/proc', '-o', '-path', '/sys', ')',
          '-prune', '-o', '-type', 'd', '-writable', '-print0', '-prune'],
         capture_output=True, text=True, check=False).stdout
-    result = {}
+    result: dict[str, bool | None] = {}
     for folder in filter(None, found.split('\0')):
         try:
             private = tempfile.mkdtemp(prefix=PREFIX, dir=folder)
