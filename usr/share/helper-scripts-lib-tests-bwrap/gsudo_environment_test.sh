@@ -75,6 +75,8 @@ cat > "${work_dir}/profile" <<'PROFILE'
 if [ -z "$NOT_SET_ANYWHERE" ]; then
   export XDG_CONFIG_DIRS="/from-profile${XDG_CONFIG_DIRS:+:${XDG_CONFIG_DIRS}}"
 fi
+export XDG_DATA_DIRS="/data-from-profile${XDG_DATA_DIRS:+:${XDG_DATA_DIRS}}"
+export BROWSER="/browser-from-profile"
 case ":${PATH}:" in
   *:.:*) export XDG_CONFIG_DIRS="/current-directory-in-path" ;;
 esac
@@ -117,6 +119,7 @@ in_namespace() {
   bwrap --new-session --unshare-user --uid "${uid}" --gid "${uid}" --bind / / --dev /dev --proc /proc --tmpfs /run \
     --ro-bind "${work_dir}/profile" /etc/profile --setenv HOME "${work_dir}" --setenv SHELL /bin/sh \
     --setenv SHELLOPTS errexit:nounset --setenv XDG_CONFIG_DIRS /from-user --setenv QT_QPA_PLATFORMTHEME from-user \
+    --setenv XDG_DATA_DIRS /data-from-user --setenv BROWSER /browser-from-user \
     --setenv BASH_ENV "${work_dir}/stand-ins.bsh" --setenv HELPER_SCRIPTS_PATH "${HELPER_SCRIPTS_REPO}" \
     "${display[@]}" --setenv SUDO_USER user --setenv LANG C.UTF-8 --unsetenv LC_ALL \
     --unsetenv SUDO_ASKPASS --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/user-bus \
@@ -147,6 +150,9 @@ for name in gsudo-wl gsudo-x; do
         "ACTIVATABLE=org.freedesktop.DBus"
       check "${name}: icons" "$(grep -E '^(QT_QPA_PLATFORMTHEME|XDG_CONFIG_DIRS)=' -- "${work_dir}/env" | sort | tr '\n' ' ' || true)" \
         "QT_QPA_PLATFORMTHEME=lxqt XDG_CONFIG_DIRS=/from-profile "
+      check "${name}: applications for files and links" \
+        "$(grep -E '^(XDG_DATA_DIRS|BROWSER)=' -- "${work_dir}/env" | sort | tr '\n' ' ' || true)" \
+        "BROWSER=/browser-from-profile XDG_DATA_DIRS=/data-from-profile "
       check "${name}: PATH unchanged" "$(grep -c '^PATH=.*from-profile' -- "${work_dir}/env" || true)" "0"
       continue
     fi
