@@ -104,8 +104,8 @@ for address in "${outside[@]}"; do
     check_result "${name}" 9041 local tcp "${address}" 80
     check_result "${name}" 5400 local udp "${address}" 53
   done
-  check_result gateway-default none local tcp "${address}" 80
-  check_result gateway-default none local udp "${address}" 53
+  check_result gateway-default refused local tcp "${address}" 80
+  check_result gateway-default refused local udp "${address}" 53
 done
 for address in 127.0.0.1 ::1; do
   for name in gateway-default gateway-transparent gateway-qubes-transparent; do

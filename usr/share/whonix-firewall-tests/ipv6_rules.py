@@ -10,8 +10,8 @@
 Usage: ipv6_rules.py gateway|workstation
 
 Prints a line 'FROM PROTOCOL ADDRESS PORT RESULT' per attempt. RESULT is the local
-port that got the connection or datagram, or 'none'. For 'workstation', it is
-'sent-ipv4', 'sent-ipv6' or 'refused'.
+port that got the connection or datagram, 'refused' by the firewall, or 'none' if it
+left without an answer. For 'workstation', it is 'sent-ipv4', 'sent-ipv6' or 'refused'.
 """
 
 import os
@@ -52,13 +52,16 @@ def attempt(kind, address, port, servers):
     """The port of SERVERS that something sent to ADDRESS and PORT reaches."""
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
     with socket.socket(family, kind) as client:
-        client.settimeout(0.8)
+        ## Over IPv6, nftables 'reject' takes effect only after a second.
+        client.settimeout(2)
         try:
             client.connect((address, port))
             if kind == socket.SOCK_DGRAM:
                 client.send(b"x")
-        except OSError:
+        except TimeoutError:
             return "none"
+        except OSError:
+            return "refused"
         ready = select.select(list(servers.values()), [], [], 0.8)[0]
         for local_port, server in servers.items():
             if server in ready:
