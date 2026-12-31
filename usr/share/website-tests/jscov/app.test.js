@@ -410,8 +410,12 @@ test("per-heading share: tap/click toggles a persistent .share-open; outside pre
   // reopen, Escape closes
   click();
   assert.ok(tip.classList.contains("share-open"), "reopened again");
+  const hint = tip.querySelector(".tooltip2");
+  tip.querySelector(".cbutton").dispatchEvent(new w.Event("mouseenter"));
+  assert.equal(hint.__popoverOpen, true, "the copy hint is open");
   w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   assert.ok(!tip.classList.contains("share-open"), "Escape closes the menu");
+  assert.equal(hint.__popoverOpen, false, "and the hint, or it shows again with the next opening");
 });
 
 test("per-heading share: a 2nd tap with the trigger FOCUSED closes it (blur releases :focus-within) + aria-expanded tracks", () => {
@@ -3349,8 +3353,10 @@ test("code-select copy falls back to selecting the text when the clipboard write
     preEval: (win) => { win.navigator.clipboard = { writeText: () => Promise.reject(new Error("denied")) }; },
   });
   const cs = w.document.querySelector(".code-select");
+  cs.querySelector(".cbutton").dispatchEvent(new w.Event("mouseenter"));
   cs.querySelector(".cbutton").dispatchEvent(new w.Event("click", { bubbles: true }));
   await tick();
+  assert.equal(cs.querySelector(".tooltip2").__popoverOpen, false, "a tap has no leave that closes the hint");
   assert.ok(!cs.classList.contains("copied"), "a rejected clipboard write does not claim success");
   assert.ok(w.getSelection().rangeCount > 0, "the code text is selected as the fallback");
 });
