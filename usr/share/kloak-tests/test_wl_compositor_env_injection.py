@@ -250,6 +250,8 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         ## keeps it out of the file.
         runtime_dir = self._make_dir(dir_name)
         self._bind_socket(runtime_dir, "wayland-0")
+        ## A refused value must not lead to the fallback either.
+        self._bind_socket(self.fallback_dir, "wayland-0")
         text = self._run_scan(environ_xdg=os.fsencode(runtime_dir))
         self.assertIsNone(
             text,
@@ -369,6 +371,7 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         )
         ## Leaving the context closes stdin, which ends the listener, and waits for it.
         with listener:
+            assert listener.stdout is not None
             self.assertEqual(listener.stdout.readline(), "ready\n")
             pid = self.mod.query_sock_pid(sock_path)
         self.assertEqual(pid, str(listener.pid))
