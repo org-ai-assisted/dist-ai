@@ -259,7 +259,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         r = run_check_scenario(self.check(self.FILE), 'check_mount_options',
                                env_setup='verbose=0\nci=false\nSTUB_LEVEL=fail', stubs=CLEAN_STUB)
         self.assertIn('Mount Options Hardening Level', r.joined())
-        self.assertIn('<font color="orange">Indeterminate</font>', r.joined())
+        self.assertIn('<font color="orange">Indeterminate.</font>', r.joined())
         self.assertTrue(r.has_severity('info'))
         self.assertEqual(r.exit_code, '0')
 
