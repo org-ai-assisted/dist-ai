@@ -50,6 +50,7 @@ EXPECTED = [
     ("vuln-exec-selfsudo", "home-recursive-write", "MEDIUM"),    ## exec sudo --user root "${BASH_SOURCE[0]}"
     ("vuln-number-selfsudo", "home-recursive-write", "MEDIUM"),  ## exec -- sudo -u '#0' ${BASH_SOURCE[0]}
     ("vuln-bash-selfsudo", "home-recursive-write", "MEDIUM"),    ## sudo "VAR=..." bash "$0"
+    ("vuln-python-selfsudo", "home-recursive-write", "MEDIUM"),  ## sudo python3 -u -B "$0"
     ("vuln-hop-source", "home-recursive-write", "MEDIUM"),       ## source "${BASE:-}"/usr/...
     ("vuln-hop-env", "home-recursive-write", "MEDIUM"),          ## env ... "${BASE:-}/usr/..."
 ]

@@ -393,6 +393,13 @@ sudo --non-interactive "DISPLAY=${DISPLAY-}" bash "$0" "$@"
 chown --recursive root:root "/home/$1/bashselfsudo"
 EOF
 
+## VULN: '-u' is an option of the interpreter, not of sudo. The group is not a user.
+write 'packages/kicksecure/targetpkg/usr/bin/vuln-python-selfsudo' <<'EOF'
+#!/bin/bash
+\sudo --non-interactive -gusers python3 -u -B "$0" "$@"
+chown --recursive root:root "/home/$1/pythonselfsudo"
+EOF
+
 ## SAFE: only mentions it, and runs another program with sudo.
 write 'packages/kicksecure/targetpkg/usr/bin/safe-selfsudo-mention' <<'EOF'
 #!/bin/bash
