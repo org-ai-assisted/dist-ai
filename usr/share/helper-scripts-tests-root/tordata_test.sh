@@ -50,6 +50,9 @@ shortcut() {
 check_viewer() {
   if ! wait_until viewer_ran; then
     cat -- "/run/test/out-$1" >&2
+    printf '%s\n' 'Open windows:' >&2
+    as_user wlrctl toplevel list >&2 || true
+    as_user xdotool search --onlyvisible --name . getwindowname %@ >&2 || true
   fi
   check_eq "$(cat /run/test/viewer-saw 2>&1)" $'0\nexample.onion' "$1: a root-only file opens with its content"
   safe-rm --force -- /run/test/viewer-saw
@@ -74,8 +77,10 @@ open_entry() {
 
 # shellcheck disable=SC2317  # called by name
 wayland_type() {
-  as_user wtype "$1"
-  as_user wtype -k Return
+  ## Escape closes what keys of an earlier attempt opened. The pauses: see answer_prompt.
+  as_user wtype -s 500 -k Escape
+  as_user wtype -s 500 "$1"
+  as_user wtype -s 500 -k Return
 }
 
 start_compositor 23
