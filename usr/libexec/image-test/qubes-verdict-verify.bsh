@@ -143,7 +143,7 @@ qubes_verdict_evaluate() {
    local serial_log="$1" line sc rs fu rc=0
    printf '%s\n' "== standalone boot verdict (in-guest systemcheck via serial): ${serial_log} =="
    ## The report is published: say what it does not prove.
-   printf '%s\n' "scope: the template booted alone in a VM, without a Qubes host and without network"
+   printf '%s\n' "scope: this test starts the template alone in a VM, without a Qubes host and without network"
    printf '%s\n' "scope: systemcheck parts not run: ${QUBES_INGEST_VERDICT_SKIP_CHECKS:-unknown}"
    line="$(qubes_verdict_line "${serial_log}")"
    if [ -z "${line}" ]; then

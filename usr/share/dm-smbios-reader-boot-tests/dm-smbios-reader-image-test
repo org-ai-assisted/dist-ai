@@ -1051,10 +1051,12 @@ def _release_lock(fh):
         pass
 
 
-def _serial_down(vbox, vm, sock, log):
+def _serial_down(vbox, vm, sock, disk, log):
+    down = [vbox, "serial-down", "--vm", vm, "--uart-socket", sock]
+    if disk:
+        down += ["--disk", disk]
     try:
-        subprocess.run([vbox, "serial-down", "--vm", vm, "--uart-socket", sock],
-                       check=False)
+        subprocess.run(down, check=False)
     except OSError as exc:
         log("dm-smbios-reader-image-test: serial-down failed: %s" % (exc,))
 
@@ -1110,7 +1112,7 @@ def start_vbox_backend(args, log):
     if rc != 0:
         ## serial-up printed its own reason and its rc is already our contract
         ## (2 setup / 5 fail); tear the half-built VM down and propagate it.
-        _serial_down(vbox, vm, sock, log)
+        _serial_down(vbox, vm, sock, args.disk, log)
         _release_lock(lock_fh)
         sys.exit(rc)
 
@@ -1124,7 +1126,7 @@ def start_vbox_backend(args, log):
         except OSError:
             if time.monotonic() >= deadline:
                 sk.close()
-                _serial_down(vbox, vm, sock, log)
+                _serial_down(vbox, vm, sock, args.disk, log)
                 _release_lock(lock_fh)
                 die_setup("VBox serial socket never appeared: %s" % (sock,))
             time.sleep(0.5)
@@ -1148,7 +1150,7 @@ def start_vbox_backend(args, log):
                     closer()
                 except Exception:
                     pass
-            _serial_down(vbox, vm, sock, log)
+            _serial_down(vbox, vm, sock, args.disk, log)
             _release_lock(lock_fh)
             die_setup("cannot open --serial-log %s: %s" % (args.serial_log, exc))
         child.logfile_read = log_fh
@@ -1170,7 +1172,7 @@ def start_vbox_backend(args, log):
             except Exception:
                 ## Flushing/closing the serial log on exit -- a closed handle is harmless.
                 pass
-        _serial_down(vbox, vm, sock, log)
+        _serial_down(vbox, vm, sock, args.disk, log)
         _release_lock(lock_fh)
 
     return child, cleanup

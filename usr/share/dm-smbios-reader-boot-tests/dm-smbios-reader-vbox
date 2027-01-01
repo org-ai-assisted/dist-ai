@@ -200,9 +200,11 @@ def build_storageattach_argv(vmname, controller, port, device, medium_type,
                              medium, mtype=None, vboxmanage=VBOXMANAGE):
     """Attach a medium (medium_type 'dvddrive' for an ISO, 'hdd' for a disk).
 
-    mtype='multiattach' boots a disk NON-destructively: VBox keeps the base disk
+    mtype='immutable' boots a disk NON-destructively: VBox keeps the base disk
     read-only and writes to a per-VM differencing image -- the VBox equivalent of
-    qemu's -snapshot -- so a serial boot test never mutates the source image."""
+    qemu's -snapshot -- so a serial boot test never mutates the source image.
+    Not 'multiattach': storageattach refuses that type for a disk that is not
+    registered yet (VBOX_E_INVALID_OBJECT_STATE)."""
     argv = [vboxmanage, 'storageattach', vmname, '--storagectl', controller,
             '--port', str(port), '--device', str(device),
             '--type', medium_type, '--medium', medium]
@@ -229,6 +231,11 @@ def build_keyboard_argv(vmname, codes, vboxmanage=VBOXMANAGE):
 def build_poweroff_argv(vmname, vboxmanage=VBOXMANAGE):
     """Hard power-off the VM."""
     return [vboxmanage, 'controlvm', vmname, 'poweroff']
+
+
+def build_closemedium_argv(disk, vboxmanage=VBOXMANAGE):
+    """Make VBox forget a disk. The file stays (no --delete)."""
+    return [vboxmanage, 'closemedium', 'disk', disk]
 
 
 def build_unregister_argv(vmname, vboxmanage=VBOXMANAGE):
@@ -331,7 +338,7 @@ def build_install_vm_plan(vmname, iso, disk_path, *, firmware='efi-secureboot',
 ## an external file -- a backing chain or a qcow2v3 external data file -- which qemu-img
 ## convert would otherwise flatten (an operator-only file's bytes) into the output VDI.
 ## The converted VDI is removed on serial-down. A native VDI/VMDK/VHD is attached as-is
-## (multiattach, non-destructive).
+## (immutable, non-destructive).
 _DISK_NATIVE_EXTS = ('.vdi', '.vmdk', '.vhd')
 
 
@@ -426,7 +433,7 @@ def build_serial_vm_plan(vmname, *, iso=None, disk=None, firmware='efi',
     like the qemu backend's serial leg (GUI/graphics/NIC are deliberately omitted).
 
     Exactly one of iso/disk: an ISO boots live off a dvddrive; a disk image boots
-    through firmware off a SATA hdd attached --mtype multiattach (non-destructive,
+    through firmware off a SATA hdd attached --mtype immutable (non-destructive,
     the -snapshot analogue). DMI advertises vendor=QEMU + the dm-cmdline serial so
     the in-image GRUB reader injects the kernel cmdline, and COM1 is wired to a host
     UNIX socket the driver connects to. SecureBoot is enrolled for efi-secureboot.
@@ -434,7 +441,7 @@ def build_serial_vm_plan(vmname, *, iso=None, disk=None, firmware='efi',
     DISK is expected to be a VBox-native format here (VDI/VMDK/VHD) -- storageattach
     --type hdd rejects RAW/qcow2 (VERR_VD_RAW_INVALID_TYPE). run_serial_up converts a
     raw/qcow2 --disk to a throwaway VDI (disk_conversion) BEFORE building this plan and
-    passes the VDI path, so a derivative-maker qcow2/raw image is accepted; multiattach
+    passes the VDI path, so a derivative-maker qcow2/raw image is accepted; immutable
     then keeps that VDI non-destructive."""
     if (iso is None) == (disk is None):
         raise ValueError('build_serial_vm_plan needs exactly one of iso/disk')
@@ -453,7 +460,7 @@ def build_serial_vm_plan(vmname, *, iso=None, disk=None, firmware='efi',
             build_storagectl_argv(vmname, 'SATA', 'sata', 'IntelAhci',
                                   vboxmanage=vboxmanage),
             build_storageattach_argv(vmname, 'SATA', 0, 0, 'hdd', disk,
-                                     mtype='multiattach', vboxmanage=vboxmanage),
+                                     mtype='immutable', vboxmanage=vboxmanage),
         ]
     else:
         plan += [
@@ -1151,9 +1158,10 @@ def run_install_test(args):
     return rc
 
 
-def _teardown_serial_vm(vmname, uart_socket, vboxmanage=VBOXMANAGE):
+def _teardown_serial_vm(vmname, uart_socket, disk=None, vboxmanage=VBOXMANAGE):
     """Best-effort, idempotent teardown: power off, unregister+delete (drops the
-    per-VM differencing image a multiattach disk created), remove the UART socket.
+    per-VM differencing image an immutable disk created), make VBox forget the disk
+    DISK (the --disk of serial-up), remove the UART socket.
     Used by serial-down AND to clean up a serial-up that failed mid-build -- else a
     registered half-built VM blocks the next serial-up at createvm (name in use)."""
     _poweroff_quietly(vmname, vboxmanage)
@@ -1169,6 +1177,18 @@ def _teardown_serial_vm(vmname, uart_socket, vboxmanage=VBOXMANAGE):
         print('dm-smbios-reader-vbox: WARNING -- unregister of %r may have failed'
               ' (rc=%s); a leftover VM can block the next run'
               % (vmname, exc.returncode), file=sys.stderr)
+    if disk:
+        ## unregistervm keeps the base disk registered. Another copy of the same image
+        ## has the same disk UUID, and VBox refuses to attach it while this one is known.
+        try:
+            _run(build_closemedium_argv(disk_conversion(disk, vmname)[0], vboxmanage))
+        except (FileNotFoundError, SetupError):
+            ## No VBoxManage, or a format that serial-up never attached.
+            pass
+        except subprocess.CalledProcessError as exc:
+            print('dm-smbios-reader-vbox: WARNING -- VBox may still know the disk %r'
+                  ' (rc=%s); this can block the next run'
+                  % (disk, exc.returncode), file=sys.stderr)
     if uart_socket:
         try:
             os.unlink(uart_socket)
@@ -1239,19 +1259,19 @@ def run_serial_up(args):
     except SetupError as exc:
         ## AMD-V refused / unload failed / not hardware-accelerated -- a SETUP fault.
         print('dm-smbios-reader-vbox: SETUP -- %s' % (exc,), file=sys.stderr)
-        _teardown_serial_vm(args.vm, args.uart_socket)
+        _teardown_serial_vm(args.vm, args.uart_socket, args.disk)
         return SETUP_RC
     except subprocess.CalledProcessError as exc:
-        ## A VBoxManage build step failed (bad option, a RAW disk rejected for
-        ## multiattach, ...) -- SETUP; tear the half-built VM down.
+        ## A VBoxManage build step failed (bad option, a disk format VBox
+        ## rejects, ...) -- SETUP; tear the half-built VM down.
         print('dm-smbios-reader-vbox: serial VM build failed: %s'
               % (' '.join(exc.cmd),), file=sys.stderr)
-        _teardown_serial_vm(args.vm, args.uart_socket)
+        _teardown_serial_vm(args.vm, args.uart_socket, args.disk)
         return SETUP_RC
     except (FileNotFoundError, RuntimeError) as exc:
         print('dm-smbios-reader-vbox: FAIL -- serial boot failed: %s'
               % (exc,), file=sys.stderr)
-        _teardown_serial_vm(args.vm, args.uart_socket)
+        _teardown_serial_vm(args.vm, args.uart_socket, args.disk)
         return FAIL_RC
     ## Leave the VM RUNNING -- the caller drives the serial socket, then serial-down.
     print('dm-smbios-reader-vbox: serial-up %s listening on %s'
@@ -1268,7 +1288,7 @@ def run_serial_down(args):
         print('dm-smbios-reader-vbox: %s' % (exc,), file=sys.stderr)
         return SETUP_RC
     ## _teardown_serial_vm also removes any converted throwaway VDI.
-    _teardown_serial_vm(args.vm, args.uart_socket)
+    _teardown_serial_vm(args.vm, args.uart_socket, args.disk)
     return PASS_RC
 
 
@@ -1425,7 +1445,7 @@ def _build_parser():
     su_media = serial_up.add_mutually_exclusive_group(required=True)
     su_media.add_argument('--iso', help='boot this ISO live (dvddrive)')
     su_media.add_argument('--disk',
-                          help='boot this disk image (SATA hdd, multiattach); '
+                          help='boot this disk image (SATA hdd, immutable); '
                                'VDI/VMDK/VHD direct, raw/qcow2 auto-converted to VDI')
     serial_up.add_argument('--vm', required=True)
     serial_up.add_argument('--uart-socket', dest='uart_socket', required=True,
@@ -1447,6 +1467,8 @@ def _build_parser():
     serial_down.add_argument('--vm', required=True)
     serial_down.add_argument('--uart-socket', dest='uart_socket',
                              help='UART socket path to remove')
+    serial_down.add_argument('--disk',
+                             help='the --disk of serial-up; VBox forgets it, the file stays')
 
     verify = sub.add_parser(
         'verify',

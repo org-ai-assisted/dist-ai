@@ -878,15 +878,15 @@ def test_dmi_argv_firmware_selects_device():
         assert efi[0][-2] == _DMI_VENDOR_KEY_EFI and efi[1][-2] == _DMI_SERIAL_KEY_EFI
 
 
-def test_storageattach_multiattach_appends_mtype():
+def test_storageattach_immutable_appends_mtype():
     base = M.build_storageattach_argv('kick', 'SATA', 0, 0, 'hdd', '/d.vdi')
     assert '--mtype' not in base  # backward compatible: no mtype by default
     ma = M.build_storageattach_argv('kick', 'SATA', 0, 0, 'hdd', '/d.vdi',
-                                    mtype='multiattach')
-    assert ma[-2:] == ['--mtype', 'multiattach']
+                                    mtype='immutable')
+    assert ma[-2:] == ['--mtype', 'immutable']
 
 
-def test_serial_vm_plan_disk_is_multiattach_hdd_no_createmedium():
+def test_serial_vm_plan_disk_is_immutable_hdd_no_createmedium():
     plan = M.build_serial_vm_plan(
         'kick', disk='/d.vdi', firmware='efi', uart_socket='/s.sock',
         dmi_vendor='QEMU', dmi_serial='dm-cmdline=x')
@@ -899,7 +899,7 @@ def test_serial_vm_plan_disk_is_multiattach_hdd_no_createmedium():
     ## firmware='efi' -> DMI on the efi device (not pcbios).
     assert ('VBoxManage setextradata kick %s QEMU' % _DMI_VENDOR_KEY_EFI) in flat
     assert any('--uart1 0x3f8 4 --uartmode1 server /s.sock' in f for f in flat)
-    assert any('--type hdd --medium /d.vdi --mtype multiattach' in f for f in flat)
+    assert any('--type hdd --medium /d.vdi --mtype immutable' in f for f in flat)
     ## a disk boots the EXISTING image -- never create an empty target medium.
     assert not any('createmedium' in f for f in flat)
     ## plain efi -> no SecureBoot enrollment.
@@ -913,7 +913,7 @@ def test_serial_vm_plan_iso_is_dvddrive():
     flat = [' '.join(a) for a in plan]
     assert any('--type dvddrive --medium /live.iso' in f for f in flat)
     assert any('storagectl kick --name IDE --add ide' in f for f in flat)
-    assert not any('multiattach' in f for f in flat)
+    assert not any('immutable' in f for f in flat)
 
 
 def test_serial_vm_plan_secureboot_spliced_for_efi_secureboot():
@@ -945,7 +945,7 @@ def test_cli_serial_up_emit_argv_vendor_qemu_and_media(tmp_path):
     out = proc.stdout
     assert 'DmiSystemVendor QEMU' in out          # default vendor fires the reader
     assert '--uart1 0x3f8 4 --uartmode1 server' in out
-    assert '--type hdd --medium /d.vdi --mtype multiattach' in out
+    assert '--type hdd --medium /d.vdi --mtype immutable' in out
     assert 'dm-cmdline=console=ttyS0,115200n8' in out  # single commas, verbatim
 
 
@@ -1015,7 +1015,7 @@ def test_cli_serial_up_emit_argv_converts_raw_disk(tmp_path):
     assert proc.returncode == 0, (proc.returncode, proc.stderr)
     out = proc.stdout
     assert 'convertfromraw /d.raw ' in out and '--format VDI' in out
-    assert 'kick.dm-converted.vdi --mtype multiattach' in out
+    assert 'kick.dm-converted.vdi --mtype immutable' in out
     assert '--medium /d.raw' not in out
 
 
@@ -1157,7 +1157,7 @@ def test_start_vm_powers_off_when_not_hardware_accelerated(monkeypatch):
 
 
 def test_serial_up_tears_down_half_built_vm_on_build_failure(monkeypatch):
-    ## A build step failing (e.g. RAW disk rejected for multiattach) must unregister
+    ## A build step failing (e.g. RAW disk rejected for immutable) must unregister
     ## the half-built VM, else the next serial-up fails at createvm (name in use).
     monkeypatch.setattr(M, 'require_vboxmanage', lambda: None)
     ran = []
@@ -1175,6 +1175,29 @@ def test_serial_up_tears_down_half_built_vm_on_build_failure(monkeypatch):
         emit_argv=False)
     assert M.run_serial_up(args) == M.SETUP_RC
     assert any('unregistervm' in a for a in ran), ran  # teardown unregistered it
+
+
+def _serial_down_argvs(monkeypatch, disk):
+    ran = []
+    monkeypatch.setattr(M, 'require_vboxmanage', lambda: None)
+    monkeypatch.setattr(M, '_run', ran.append)
+    monkeypatch.setattr(M, '_poweroff_quietly', lambda vm, *a: None)
+    args = types.SimpleNamespace(vm='kick', uart_socket=None, disk=disk)
+    assert M.run_serial_down(args) == M.PASS_RC
+    return [' '.join(argv) for argv in ran]
+
+
+def test_serial_down_makes_vbox_forget_the_disk(monkeypatch):
+    ## A disk that stays registered blocks the next run with another copy of the image
+    ## (same disk UUID). Only after unregistervm: VBox does not close an attached disk.
+    assert _serial_down_argvs(monkeypatch, '/d.vmdk') == [
+        'VBoxManage unregistervm kick --delete',
+        'VBoxManage closemedium disk /d.vmdk']
+    ## A converted disk is registered under the path of its VDI.
+    assert _serial_down_argvs(monkeypatch, '/d.raw')[1] == (
+        'VBoxManage closemedium disk ' + M.converted_disk_path('kick'))
+    assert _serial_down_argvs(monkeypatch, None) == [
+        'VBoxManage unregistervm kick --delete']
 
 
 def test_run_boot_test_ova_import_failure_maps_to_fail_rc(monkeypatch):

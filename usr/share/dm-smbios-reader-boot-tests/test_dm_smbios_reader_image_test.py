@@ -1433,12 +1433,15 @@ def test_start_vbox_backend_propagates_serial_up_rc_and_tears_down(monkeypatch,
         return _R(0)                   # serial-down etc.
 
     monkeypatch.setattr(m.subprocess, "run", fake_run)
+    args = _vbox_args()
+    args.disk, args.iso = "/d.vmdk", None
     with pytest.raises(SystemExit) as exc:
-        m.start_vbox_backend(_vbox_args(), lambda _: None)
+        m.start_vbox_backend(args, lambda _: None)
     ## serial-up's rc is already our contract (5 FAIL) -- propagated verbatim.
     assert exc.value.code == m.FAIL
-    ## the half-built VM was torn down (serial-down ran).
-    assert any("serial-down" in c for c in calls), calls
+    ## the half-built VM was torn down (serial-down ran), and told which disk to release.
+    down = [c for c in calls if "serial-down" in c]
+    assert down and down[0][-2:] == ["--disk", "/d.vmdk"], calls
 
 
 def test_no_root_shell_diagnostic_login_prompt_names_smbios_reader():

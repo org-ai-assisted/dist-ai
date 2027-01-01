@@ -90,7 +90,7 @@ real VirtualBox 7.x server (see the `vbox-kvm-image-testing` skill) to confirm:
   the EFI cmdline injection is a no-op -> the serial shell never binds (0-byte log).
   Confirm `dmidecode` in an EFI guest shows vendor=QEMU + the `dm-cmdline` serial; if
   not, add the EFI device's DMI key path in `dm-smbios-reader-vbox` `build_dmi_argv`.
-- **Disk format.** `--mtype multiattach` (the non-destructive `-snapshot` analogue)
+- **Disk format.** `--mtype immutable` (the non-destructive `-snapshot` analogue)
   needs a differencing-capable format (VDI/VMDK/VHD); a RAW disk is rejected. dm
   images are often qcow2/raw, so confirm the format works (convert raw->vdi if not).
 
