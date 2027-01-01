@@ -52,6 +52,14 @@ virsh_eph() {
    sudo -u "${u}" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" "$@"
 }
 
+## Run VBoxManage on VM $2 of user $1. Not by a plain sudo: that one can call a RUNNING VM powered
+## off, and then deletes its disk. vbox-exec-local refuses a running VM it cannot reach.
+vbox_eph_vm() {
+   local u="$1" vm="$2"
+   shift 2
+   VBOX_EXEC_VBOXMANAGE="${VBOXMANAGE}" vbox-exec-local "${vm}" as-owner --host-user "${u}" -- "${VBOXMANAGE}" "$@"
+}
+
 main() {
    local user home vmname vms_raw ipc_dir target='virtualbox'
    local -a vmnames=()
@@ -186,11 +194,11 @@ main() {
    ## poweroff + unregister --delete every VM the user has registered.
    for vmname in "${vmnames[@]}"; do
       [ -n "${vmname}" ] || continue
-      sudo -u "${user}" "${VBOXMANAGE}" controlvm "${vmname}" poweroff 2>/dev/null || true
+      vbox_eph_vm "${user}" "${vmname}" controlvm "${vmname}" poweroff 2>/dev/null || true
       sleep 1
       ## unregister --delete MUST succeed: safe-rm does not unregister, so a
       ## swallowed failure here strands a registration pointing at a wiped folder.
-      sudo -u "${user}" "${VBOXMANAGE}" unregistervm "${vmname}" --delete
+      vbox_eph_vm "${user}" "${vmname}" unregistervm "${vmname}" --delete
    done
    ## drop any leftover VM/disk folder.
    safe-rm --recursive --force -- "${home}/VirtualBox VMs"

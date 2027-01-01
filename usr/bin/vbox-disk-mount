@@ -32,13 +32,15 @@ FAIL_RC=1
 
 ## VBoxManage reads the per-user registry. When run under sudo (root + SUDO_USER), resolve the VM
 ## as the invoking user so the right registry is read; a direct (non-sudo) run uses the caller's
-## own VBoxManage. A unit test overrides VBOXMANAGE with a stub path, which is used as-is.
+## own. Through vbox-exec-local, which refuses a running VM that VBoxManage would call powered off.
+## A unit test overrides VBOXMANAGE with a stub path, which is used as-is.
 vbox_manage() {
-   if [ "$(id -u)" = '0' ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != 'root' ]; then
-      runuser -u "${SUDO_USER}" -- VBoxManage "$@"
-   else
-      VBoxManage "$@"
+   local host_user
+   host_user="$(id -un)"
+   if [ "$(id -u)" = '0' ] && [ -n "${SUDO_USER:-}" ]; then
+      host_user="${SUDO_USER}"
    fi
+   vbox-exec-local "${vm}" as-owner --host-user "${host_user}" -- VBoxManage "$@"
 }
 VBOXMANAGE="${VBOXMANAGE:-vbox_manage}"
 
@@ -120,8 +122,18 @@ parse_args() {
       || die "${FAIL_RC}" "passphrase file not readable: '${passphrase_file}'"
 }
 
+## A read-write mount under a running VM, or under a saved state, corrupts the disk.
+require_powered_off() {
+   local info
+   info="$("${VBOXMANAGE}" showvminfo "${vm}" --machinereadable)" \
+      || die "${FAIL_RC}" "could not read the state of VM '${vm}'"
+   grep --quiet --extended-regexp '^VMState="(poweroff|aborted)"$' <<< "${info}" \
+      || die "${FAIL_RC}" "VM '${vm}' is not powered off"
+}
+
 main() {
    parse_args "$@"
+   require_powered_off
 
    local disk format
    disk="$(installed_disk_path "${vm}")"

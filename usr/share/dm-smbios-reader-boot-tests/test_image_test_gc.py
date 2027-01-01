@@ -58,6 +58,8 @@ def env(tmp_path):
     marker = tmp_path / 'safe-rm.calls'
     virsh_marker = tmp_path / 'virsh.calls'
     _write_exec(binp / 'sudo', 'shift 2\nexec "$@"\n')
+    ## vbox-exec-local VM as-owner --host-user USER -- CMD...
+    _write_exec(binp / 'vbox-exec-local', 'shift 5\nexec "$@"\n')
     _write_exec(binp / 'id', 'exit 0\n')
     ## getent echoes the home path; build it plainly to avoid quoting games.
     _write_exec(binp / 'getent',
@@ -111,6 +113,22 @@ def test_unregister_failure_aborts(env):
                 'esac\n')
     res = _run(env)
     assert res.returncode != 0, res.stdout + res.stderr
+
+
+def test_unreachable_running_vm_is_not_deleted(env):
+    ## vbox-exec-local refuses a running VM that VBoxManage cannot reach -> no unregister by
+    ## another way, no folder wipe. Canary: a plain `sudo VBoxManage` deletes it.
+    deleted = env['home'] / 'unregistered'
+    _write_exec(env['bin'] / 'VBoxManage',
+                'case "$1" in\n'
+                '  list) echo \'"vm1" {00000000-0000-0000-0000-000000000001}\' ;;\n'
+                '  unregistervm) touch "' + str(deleted) + '" ;;\n'
+                'esac\n')
+    _write_exec(env['bin'] / 'vbox-exec-local', 'exit 1\n')
+    res = _run(env)
+    assert res.returncode != 0, res.stdout + res.stderr
+    assert not deleted.exists(), 'the running VM was unregistered'
+    assert not env['marker'].exists(), 'safe-rm ran despite the refusal'
 
 
 def test_happy_path_wipes_and_reports_done(env):

@@ -123,6 +123,17 @@ esac
 exit 0
 EOF
 
+## vbox-exec-local VM as-owner --host-user ACCOUNT -- CMD...: with REFUSE_VM=VM it refuses, as for a
+## running VM that VBoxManage cannot reach.
+export AS_OWNER_LOG="${work}/as-owner.log"
+cat > "${stubbin}/vbox-exec-local" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${AS_OWNER_LOG}"
+[ "$1" != "${REFUSE_VM:-}" ] || exit 1
+shift 5
+exec "$@"
+EOF
+
 ## dm-smbios-reader-vbox: emit-argv --op import --ova <ova> --vm <vm> prints the canonical
 ## import argv one token per line (mirrors build_import_argv), the single source rt_import_one_ova
 ## reuses. imp[0] is the literal 'VBoxManage', which rt_import_one_ova replaces with VBOXMANAGE.
@@ -430,6 +441,21 @@ fwrej_rc=0
 "${subject}" whonix lxqt --source official --firmware efi-secureboot --version 18.2.3.5 >/dev/null 2>&1 || fwrej_rc=$?
 check "whonix rejects an explicit non-bios --firmware (SETUP_RC)" \
    "$([ "${fwrej_rc}" = '2' ] && printf '%s' "true" || printf '%s' "false")"
+
+check "built provision: the existing VM is deleted through vbox-exec-local as-owner" \
+   "$(grep --quiet --fixed-strings -- "Whonix-Gateway-CLI as-owner --host-user persist-inst-whonix -- ${VBOXMANAGE} unregistervm Whonix-Gateway-CLI --delete" "${AS_OWNER_LOG}" && printf '%s' "true" || printf '%s' "false")"
+
+## Case H1 (existing VM runs, but VBoxManage cannot reach it): abort, neither delete nor import.
+## Canary: a plain `sudo VBoxManage unregistervm --delete || true` logs the delete and imports.
+export rt_origin='built'
+printf '%s' "" > "${VBOX_LOG}"
+rc_h1=0
+( export REFUSE_VM='Whonix-Gateway-CLI'; rt_provision_pair persist-inst-whonix 18.2.3.0-g9999 ) >/dev/null 2>&1 || rc_h1=$?
+export rt_origin='downloaded'
+check "built provision over an unreachable running VM: aborts SETUP_RC(2)" \
+   "$([ "${rc_h1}" = '2' ] && printf '%s' "true" || printf '%s' "false")"
+check "built provision over an unreachable running VM: no delete, no import" \
+   "$([ ! -s "${VBOX_LOG}" ] && printf '%s' "true" || printf '%s' "false")"
 
 ## Case H2 (built pair, unreadable ova): the account-readability precheck must abort SETUP_RC
 ## BEFORE any destructive unregister/import, so an unreadable ova never destroys the existing

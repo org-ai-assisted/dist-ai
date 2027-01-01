@@ -1205,6 +1205,14 @@ rt_kvm_domain_kill() {
    rt_kvm_domain_stopped "${account}" "${vm}"
 }
 
+## Run VBoxManage on VM $2 of account $1. Not by a plain sudo: that one can call a RUNNING VM
+## powered off, and then deletes its disk. vbox-exec-local refuses a running VM it cannot reach.
+rt_vbox_vm() {
+   local account="$1" vm="$2"
+   shift 2
+   VBOX_EXEC_VBOXMANAGE="${VBOXMANAGE}" vbox-exec-local "${vm}" as-owner --host-user "${account}" -- "${VBOXMANAGE}" "$@"
+}
+
 rt_import_one_ova() {
    ## $4 (ws_vm) OPTIONAL: when set, ${ova} is the UNIFIED Whonix appliance and the import also
    ## names its second virtual system (vsys 1 = Workstation) -- one `VBoxManage import` call for
@@ -1217,12 +1225,14 @@ rt_import_one_ova() {
    ova="$2"
    vm="$3"
    ws_vm="${4:-}"
-   ## Idempotent re-provision: drop any same-named VM(s) first (best-effort; a fresh account has
-   ## none). Mirrors dist-installer-cli --destroy-existing-guest so a re-import never collides.
+   ## Idempotent re-provision: drop any same-named VM(s) first (a fresh account has none).
+   ## Mirrors dist-installer-cli --destroy-existing-guest so a re-import never collides.
    local drop
    for drop in "${vm}" ${ws_vm:+"${ws_vm}"}; do
-      sudo -u "${account}" -- "${VBOXMANAGE}" controlvm "${drop}" poweroff >/dev/null 2>&1 || true
-      sudo -u "${account}" -- "${VBOXMANAGE}" unregistervm "${drop}" --delete >/dev/null 2>&1 || true
+      sudo -u "${account}" -- "${VBOXMANAGE}" showvminfo "${drop}" >/dev/null 2>&1 || continue
+      rt_vbox_vm "${account}" "${drop}" controlvm "${drop}" poweroff >/dev/null 2>&1 || true
+      rt_vbox_vm "${account}" "${drop}" unregistervm "${drop}" --delete \
+         || die "${SETUP_RC}" "could not remove the existing VM '${drop}' of '${account}'"
    done
    emitted="$("${DM_SMBIOS_READER_VBOX}" emit-argv --op import --ova "${ova}" --vm "${vm}")" \
       || die "${SETUP_RC}" "could not build the import argv ('${DM_SMBIOS_READER_VBOX}' emit-argv --op import failed for '${ova}')"
