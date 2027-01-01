@@ -176,7 +176,9 @@ classify_upstream_only() {
    ## The checkout moves too, so nothing of a session may be in its way: untracked files
    ## (the fast-forward can collide with them), commits, a branch other than master, or
    ## an unfinished operation, which a clean 'git status' does not show.
-   blocker="$( git -C "${sub}" status --porcelain 2>&1 )" || blocker="unreadable"
+   ## Explicit options: the git configuration can hide files from 'git status'.
+   blocker="$( git -C "${sub}" status --porcelain --untracked-files=normal --ignore-submodules=none 2>&1 )" \
+      || blocker="unreadable"
    git -C "${sub}" merge-base --is-ancestor HEAD "${target_sha}" 2>/dev/null || blocker="commits"
    case "$( git -C "${sub}" symbolic-ref --quiet HEAD 2>/dev/null || true )" in
       ""|refs/heads/master)
@@ -186,7 +188,7 @@ classify_upstream_only() {
          blocker="branch"
          ;;
    esac
-   for state in MERGE_HEAD rebase-merge rebase-apply BISECT_LOG; do
+   for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD sequencer rebase-merge rebase-apply BISECT_LOG; do
       state_path="$( git -C "${sub}" rev-parse --path-format=absolute --git-path "${state}" )"
       if [ -e "${state_path}" ]; then
          blocker="${state}"
@@ -362,9 +364,11 @@ done
 ## Before the commit: if a checkout cannot follow, no pin moves. A checkout that is
 ## ahead of the pin after a later failure is corrected by a re-run.
 ## verifySignatures off: a fast-forward to a commit already pinned on master.
+## no-squash: a branch.master.mergeOptions of --squash would leave HEAD behind the pin.
+## no-overwrite-ignore: 'git status' above does not list ignored files.
 for i in "${!follow_paths[@]}"; do
    git -C "${top}/${follow_paths[${i}]}" -c merge.verifySignatures=false \
-      merge --quiet --ff-only "${follow_shas[${i}]}"
+      merge --quiet --ff-only --no-squash --no-overwrite-ignore "${follow_shas[${i}]}"
 done
 
 ## shellcheck cannot see the trap invocation below.

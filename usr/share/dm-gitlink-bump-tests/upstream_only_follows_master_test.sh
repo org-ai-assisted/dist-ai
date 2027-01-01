@@ -118,24 +118,45 @@ check "local change: pin stays" "${c0}" "$(pin)"
 check "local change: kept" local "$(cat -- "${sub}/file")"
 check "local change: reported" 1 "$(grep --count 'NOTE: sub (upstream-only; local work' <<< "${output}" || true)"
 
-make_fixture untracked
-git_fx -C "${sub}" checkout -q --detach "${c1}"
-git_fx -C "${sub}" rm -q file
-printf '%s\n' added > "${sub}/new"
-git_fx -C "${sub}" add new
-git_fx -C "${sub}" commit -q -m c3
-c3="$(head_of_sub)"
-git_fx -C "${sub}" update-ref refs/remotes/org-ai-assisted/master "${c3}"
-git_fx -C "${super}" update-index --add --cacheinfo "160000,${c3},sub"
-git_fx -C "${super}" update-ref refs/remotes/org-ai-assisted/master \
-  "$(git_fx -C "${super}" commit-tree -m master "$(git_fx -C "${super}" write-tree)")"
-git_fx -C "${super}" update-index --add --cacheinfo "160000,${c0},sub"
-git_fx -C "${sub}" checkout -q --detach "${c0}"
-printf '%s\n' mine > "${sub}/new"
+## Like make_fixture, but the published master pins a commit that adds the file 'new',
+## and the checkout has an own file of that name.
+make_collision_fixture() {
+  local c3
+  make_fixture "$1"
+  git_fx -C "${sub}" checkout -q --detach "${c1}"
+  printf '%s\n' added > "${sub}/new"
+  git_fx -C "${sub}" add new
+  git_fx -C "${sub}" commit -q -m c3
+  c3="$(head_of_sub)"
+  git_fx -C "${sub}" update-ref refs/remotes/org-ai-assisted/master "${c3}"
+  git_fx -C "${super}" update-index --add --cacheinfo "160000,${c3},sub"
+  git_fx -C "${super}" update-ref refs/remotes/org-ai-assisted/master \
+    "$(git_fx -C "${super}" commit-tree -m master "$(git_fx -C "${super}" write-tree)")"
+  git_fx -C "${super}" update-index --add --cacheinfo "160000,${c0},sub"
+  git_fx -C "${sub}" checkout -q --detach "${c0}"
+  printf '%s\n' mine > "${sub}/new"
+}
+
+make_collision_fixture untracked
+git_fx -C "${sub}" config status.showUntrackedFiles no
 run_bump
 check "untracked file in the way: exit code" 0 "${rc}"
 check "untracked file in the way: pin stays" "${c0}" "$(pin)"
 check "untracked file in the way: kept" mine "$(cat -- "${sub}/new")"
+
+make_collision_fixture ignored
+printf '%s\n' new >> "${sub}/.git/info/exclude"
+run_bump
+check "ignored file in the way: refused" 1 "${rc}"
+check "ignored file in the way: pin stays" "${c0}" "$(pin)"
+check "ignored file in the way: kept" mine "$(cat -- "${sub}/new")"
+
+make_fixture squash-configured
+git_fx -C "${sub}" checkout -q -b master
+git_fx -C "${sub}" config branch.master.mergeOptions --squash
+run_bump
+check "squash configured: pin" "${c1}" "$(pin)"
+check "squash configured: checkout follows" "${c1}" "$(head_of_sub)"
 
 make_fixture other-branch
 git_fx -C "${sub}" checkout -q -b backport
@@ -150,14 +171,23 @@ run_bump
 check "bisect: pin stays" "${c0}" "$(pin)"
 check "bisect: checkout not moved" "${c0}" "$(head_of_sub)"
 
-make_fixture unfinished-merge
-git_fx -C "${sub}" commit -q --allow-empty -m empty
-empty="$(head_of_sub)"
-git_fx -C "${sub}" checkout -q --detach "${c0}"
-git_fx -C "${sub}" merge --no-ff --no-commit "${empty}" >/dev/null 2>&1
-run_bump
-check "unfinished merge: exit code" 0 "${rc}"
-check "unfinished merge: pin stays" "${c0}" "$(pin)"
+## Operations that wait for the user while 'git status --porcelain' prints nothing.
+## Git reports the stop of cherry-pick and of the second revert with an exit code.
+for operation in "merge --no-ff --no-commit EMPTY" "cherry-pick EMPTY" \
+  "revert --no-commit EMPTY" "revert EMPTY EMPTY"; do
+  make_fixture "unfinished-${operation// /-}"
+  git_fx -C "${sub}" commit -q --allow-empty -m empty
+  empty="$(head_of_sub)"
+  git_fx -C "${sub}" checkout -q --detach "${c0}"
+  read -r -a operation_args <<< "${operation//EMPTY/"${empty}"}"
+  git_fx -C "${sub}" "${operation_args[@]}" >/dev/null 2>&1 || true
+  check "unfinished ${operation}: fixture is clean" "" "$(git -C "${sub}" status --porcelain)"
+  check "unfinished ${operation}: fixture is at c0" "${c0}" "$(head_of_sub)"
+  run_bump
+  check "unfinished ${operation}: exit code" 0 "${rc}"
+  check "unfinished ${operation}: pin stays" "${c0}" "$(pin)"
+  check "unfinished ${operation}: checkout not moved" "${c0}" "$(head_of_sub)"
+done
 
 make_fixture own-commit
 git_fx -C "${sub}" commit -q --allow-empty -m own
