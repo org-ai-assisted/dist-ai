@@ -35,11 +35,9 @@
 ## home, so the 'directory_prefix=<target-home>/...' assertion (and the
 ## target-home dir-created assertion) fail.
 ##
-## Exit: 0 pass | 1 fail. The cross-component subject (usability-misc) being
-## absent is a target-absent SKIP (77); running as root (the installer refuses
-## it) is an env-unmet SKIP (78). Both surface for the orchestrator's
-## --allow-skip to govern -- never a silent pass -- matching the runner contract
-## and the suite's other payload.
+## Exit: 0 pass | 1 fail. A missing subject is FATAL (exit 1), never a skip.
+## Running as root (the installer refuses it) is an env-unmet SKIP (78), which
+## surfaces for the orchestrator's --allow-skip to govern.
 
 set -o errexit
 set -o nounset
@@ -55,10 +53,9 @@ if [ -z "${repo}" ]; then
 fi
 standalone="${repo}/usr/share/usability-misc/dist-installer-cli-standalone"
 if [ ! -r "${standalone}" ]; then
-   printf '%s\n' "SKIP: not readable: '${standalone}'" >&2
+   printf '%s\n' "FATAL: not readable: '${standalone}'" >&2
    printf '%s\n' "set USABILITY_MISC_REPO to a usability-misc checkout." >&2
-   ## style-ok: allow-skip: usability-misc is a cross-component subject; absent = target-absent SKIP, --allow-skip governs it
-   exit 77
+   exit 1
 fi
 
 if [ -z "${HELPER_SCRIPTS_PATH:-}" ] \

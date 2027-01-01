@@ -35,7 +35,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-## Minimal readable standalone so the guarded test passes its target-absent (77)
+## Minimal readable standalone so the guarded test passes its missing-subject
 ## check and reaches the invoker guard; its body is never executed (the guard fires
 ## first), so an empty file suffices.
 fake_repo="${work}/usability-misc"

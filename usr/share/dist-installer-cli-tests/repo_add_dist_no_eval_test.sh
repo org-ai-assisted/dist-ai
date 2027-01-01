@@ -19,8 +19,8 @@
 ## Canary: on eval-based code (single-quoted, double-quoted or unquoted) the
 ## injected 'touch' runs, so the assertions fail.
 ##
-## Exit: 0 pass | 1 fail | 77 usability-misc checkout absent (target-absent) |
-## 78 run as real root (env-unmet).
+## Exit: 0 pass | 1 fail | 78 run as real root (env-unmet). A missing subject is
+## FATAL (exit 1), never a skip.
 
 set -o errexit
 set -o nounset
@@ -49,10 +49,9 @@ if [ -z "${repo}" ]; then
 fi
 subject="${repo}/usr/bin/repo-add-dist"
 if [ ! -r "${subject}" ]; then
-   printf '%s\n' "SKIP: not readable: '${subject}'" >&2
+   printf '%s\n' "FATAL: not readable: '${subject}'" >&2
    printf '%s\n' "set USABILITY_MISC_REPO to a usability-misc checkout." >&2
-   ## style-ok: allow-skip: usability-misc is a cross-component subject; absent = target-absent SKIP, --allow-skip governs it
-   exit 77
+   exit 1
 fi
 subject="$(readlink --canonicalize -- "${subject}")"
 

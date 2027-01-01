@@ -19,7 +19,7 @@
 ## "both match virtualbox-N's real Recommends" check is the sibling
 ## virtualbox_recommends_coverage_test.sh (needs the Oracle index).
 ##
-## Required tooling (grep-dctrl) absent -> FATAL, never a silent skip.
+## Exit: 0 pass | 1 fail. A missing subject or tool (grep-dctrl) is FATAL, never a skip.
 
 set -o errexit
 set -o nounset
@@ -41,7 +41,7 @@ source "${script_dir}/virtualbox_toolchain_lib.bash"
 installer="$(vbox_installer_path)"
 meta_control="$(vbox_meta_control_path)"
 if [ ! -r "${installer}" ] || [ ! -r "${meta_control}" ]; then
-   result_skip_target_absent "installer '${installer}' or meta control '${meta_control}' not readable; set USABILITY_MISC_REPO / DERIVATIVE_MAKER_DIR"
+   result_fail "FATAL: installer '${installer}' or meta control '${meta_control}' not readable; set USABILITY_MISC_REPO / KICKSECURE_META_PACKAGES_REPO"
 fi
 if ! type -P grep-dctrl >/dev/null; then
    printf '%s\n' 'FAIL: grep-dctrl (dctrl-tools) not on PATH; the guard cannot run' >&2

@@ -102,16 +102,19 @@ check() {
    fi
 }
 
-## Return the HELPER_SCRIPTS_PATH=... element of wire_env, or 'NONE'.
-wired_helper_scripts_path() {
+## Return the $1=... element of wire_env, or 'NONE'.
+wired_var() {
    local e
    for e in "${wire_env[@]}"; do
-      if [[ "${e}" == HELPER_SCRIPTS_PATH=* ]]; then
+      if [[ "${e}" == "$1="* ]]; then
          printf '%s' "${e}"
          return 0
       fi
    done
    printf '%s' 'NONE'
+}
+wired_helper_scripts_path() {
+   wired_var HELPER_SCRIPTS_PATH
 }
 
 ## dm-qubes-template-build wires HELPER_SCRIPTS_PATH from the helper-scripts checkout.
@@ -133,6 +136,25 @@ wire dm-qubes-template-build-tests
 check "present helper-scripts: HELPER_SCRIPTS_PATH wired to the checkout" \
    "$(wired_helper_scripts_path)" \
    "HELPER_SCRIPTS_PATH=${work}/packages/kicksecure/helper-scripts"
+
+## Case 3: the virtualbox-host toolchain guards read kicksecure-meta-packages.
+wire dist-installer-cli-tests
+check "dist-installer-cli: KICKSECURE_META_PACKAGES_REPO wired to the checkout path" \
+   "$(wired_var KICKSECURE_META_PACKAGES_REPO)" \
+   "KICKSECURE_META_PACKAGES_REPO=${work}/packages/kicksecure/kicksecure-meta-packages"
+
+## Case 4: standalone-component mode cannot resolve it, so it must stay unwired: an empty
+## assignment would override the checkout the CI exports.
+# shellcheck disable=SC2034
+repo_root=''
+# shellcheck disable=SC2034
+component='usability-misc'
+# shellcheck disable=SC2034
+component_root="${work}"
+wire dist-installer-cli-tests
+check "dist-installer-cli, component mode: KICKSECURE_META_PACKAGES_REPO left to the caller" \
+   "$(wired_var KICKSECURE_META_PACKAGES_REPO)" \
+   'NONE'
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 if [ "${fail}" -ne 0 ]; then

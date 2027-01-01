@@ -6,9 +6,11 @@
 ## AI-Assisted
 
 ## Regression suite for usability-misc: dist-installer-cli (standalone + CI
-## glue) and repo-add-dist. No root, no network. Works installed (payloads under /usr/share/dist-installer-cli-tests)
-## or from a git checkout. Point it at the usability-misc checkout with
-## USABILITY_MISC_REPO; otherwise a payload exits 77 (SKIP).
+## glue) and repo-add-dist. No root. Needs network: one payload fetches Oracle's VirtualBox
+## apt index. Works installed (payloads under /usr/share/dist-installer-cli-tests) or from a
+## git checkout. Point it at the checkouts with USABILITY_MISC_REPO and
+## KICKSECURE_META_PACKAGES_REPO (default: below ~/derivative-maker); a missing one is a
+## failure, never a skip.
 
 set -o errexit
 set -o nounset
@@ -49,8 +51,8 @@ else
    tests_dir='/usr/share/dist-installer-cli-tests'
 fi
 
-## Run every *_test.sh. Exit 77 from a payload means SKIP (checkout absent) and
-## does not count as a failure; any other non-zero exit is a failure. A payload
+## Run every *_test.sh. Exit 77 / 78 from a payload means SKIP (target absent /
+## environment unmet); any other non-zero exit is a failure. A payload
 ## added to the directory runs without a second edit here (an unrun test is a
 ## silent green).
 shopt -s nullglob

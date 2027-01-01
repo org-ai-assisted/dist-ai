@@ -12,13 +12,12 @@
 ## hardcoded list. When Oracle adds a new build Recommends, this FAILS until both
 ## consumers re-add it.
 ##
-## Needs the Oracle apt index (the virtualbox-N package must be visible to apt). Where
-## it is not configured (a bare CI), this is a RUNTIME capability gap -> env-unmet SKIP
-## (78), governed by the orchestrator's --allow-skip; it still gates on the provisioned
-## VirtualBox host and any Oracle-repo environment. The offline installer-vs-meta
-## consistency check is the sibling virtualbox_host_toolchain_consistency_test.sh.
+## Needs network: it fetches Oracle's apt index into a private directory, whatever the
+## apt sources of the machine are. No root. The offline installer-vs-meta consistency
+## check is the sibling virtualbox_host_toolchain_consistency_test.sh.
 ##
-## Required tooling (grep-dctrl, apt-cache) absent -> FATAL, never a silent skip.
+## Exit: 0 pass | 1 fail. A missing subject or tool, or an unreachable Oracle repository,
+## is FATAL, never a skip.
 
 set -o errexit
 set -o nounset
@@ -40,7 +39,7 @@ source "${script_dir}/virtualbox_toolchain_lib.bash"
 installer="$(vbox_installer_path)"
 meta_control="$(vbox_meta_control_path)"
 if [ ! -r "${installer}" ] || [ ! -r "${meta_control}" ]; then
-   result_skip_target_absent "installer '${installer}' or meta control '${meta_control}' not readable; set USABILITY_MISC_REPO / DERIVATIVE_MAKER_DIR"
+   result_fail "FATAL: installer '${installer}' or meta control '${meta_control}' not readable; set USABILITY_MISC_REPO / KICKSECURE_META_PACKAGES_REPO"
 fi
 if ! type -P grep-dctrl >/dev/null || ! type -P apt-cache >/dev/null; then
    printf '%s\n' 'FAIL: grep-dctrl (dctrl-tools) or apt-cache not on PATH; the guard cannot run' >&2
@@ -56,17 +55,30 @@ fi
 ##                                            always present, never dropped
 exclude_members=" libasound2 libpulse0 libsdl-ttf2.0-0 pdf-viewer linux-image kmod kldutils module-init-tools "
 
-## The Oracle package must be visible to apt; else the capability is unmet here.
-vbox_pkg="$(apt-cache search --names-only '^virtualbox-[0-9]+\.[0-9]+$' 2>/dev/null | cut -d' ' -f1 | sort --version-sort | tail -1 || true)"
+work_dir="$(mktemp --directory)"
+# shellcheck disable=SC2317  # reached only via the EXIT trap
+cleanup() {
+   safe-rm --recursive --force -- "${work_dir}"
+}
+trap cleanup EXIT
+
+STANDALONE="$(vbox_standalone_path)"
+export STANDALONE
+vbox_apt_opts=()
+if ! vbox_oracle_index_fetch "${script_dir}/oracle_pgp_probe.sh" "${work_dir}"; then
+   result_fail "FAIL: could not fetch and verify the Oracle VirtualBox apt index with the key the installer ships"
+fi
+
+vbox_pkg="$(apt-cache "${vbox_apt_opts[@]}" search --names-only '^virtualbox-[0-9]+\.[0-9]+$' | cut -d' ' -f1 | sort --version-sort | tail -1)"
 if [ -z "${vbox_pkg}" ]; then
-   result_skip_env_unmet "no virtualbox-N package in the apt index (Oracle repo not configured here); cannot read its Recommends"
+   result_fail "FAIL: no virtualbox-N package in the Oracle apt index"
 fi
 
 ## grep-dctrl PRESERVES deb822 line folding: a Recommends field wrapped across continuation
 ## lines (as Oracle's control writes it) comes back multi-line. Flatten to one logical line
 ## with 'tr' -- a 'head -1' would silently drop every continuation and miss build deps.
 ## --no-all-versions yields a single stanza, so this is the one package's whole field.
-recommends="$(apt-cache show --no-all-versions "${vbox_pkg}" 2>/dev/null | grep-dctrl --show-field=Recommends --no-field-names '' | tr '\n' ' ' || true)"
+recommends="$(apt-cache "${vbox_apt_opts[@]}" show --no-all-versions "${vbox_pkg}" | grep-dctrl --show-field=Recommends --no-field-names '' | tr '\n' ' ' || true)"
 if [ -z "${recommends}" ]; then
    printf '%s\n' "FAIL: ${vbox_pkg} has no Recommends field (unexpected for an Oracle VirtualBox package)" >&2
    result_fail

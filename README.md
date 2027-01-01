@@ -512,18 +512,26 @@ failure collapsed into a meaningless 1 and the CI log no longer said WHICH
 failure occurred. The step was extracted from the YAML into a real script
 (`ci/vbox-back-to-default-repo.sh`) so it can be linted and tested against the
 shipped text. The suite drives that real script with `sudo` stubbed to a
-distinctive non-108 code and asserts the code propagates. No root, no network.
-Point it at a usability-misc checkout with `USABILITY_MISC_REPO`; it exits 77
-(SKIP) without one.
+distinctive non-108 code and asserts the code propagates.
+
+Two drift guards check that the installer and the `virtualbox-host` metapackage
+both install the kernel module build toolchain which Oracle's VirtualBox package
+only Recommends. One of them fetches Oracle's apt index into a private directory,
+so the suite needs network access to `download.virtualbox.org`. No root.
+
+It needs a usability-misc and a kicksecure-meta-packages checkout. A missing one
+is a failure, never a skip.
 
 ### Usage
 
 ```
-# regression suite (resolves the checkout from USABILITY_MISC_REPO or ~/derivative-maker)
+# regression suite (resolves both checkouts below ~/derivative-maker)
 dist-installer-cli-tests
 
-# against a specific usability-misc checkout
-USABILITY_MISC_REPO=/path/to/usability-misc dist-installer-cli-tests
+# against specific checkouts
+USABILITY_MISC_REPO=/path/to/usability-misc \
+  KICKSECURE_META_PACKAGES_REPO=/path/to/kicksecure-meta-packages \
+  dist-installer-cli-tests
 ```
 
 ## usability-misc-tests

@@ -69,6 +69,7 @@ terminal_poc_corpus='false'
 terminal_safe_corpus='false'
 secure_terminal='false'
 security_misc='false'
+kicksecure_meta_packages='false'
 static_analysis_tools='false'
 submodules='false'
 apt_backports='false'
@@ -136,6 +137,12 @@ if [ -f "${cfg}" ]; then
    ## CI otherwise; absent, the drift test FATALs (fail-closed, not a silent skip).
    if [ "$(yq -r '.["dist-ai-tests"]["security-misc"] // ""' "${cfg}")" = 'true' ]; then
       security_misc='true'
+   fi
+   ## Opt-in checkout of kicksecure-meta-packages: the virtualbox-host toolchain
+   ## drift guards of dist-installer-cli-tests compare the installer with its
+   ## debian/control; absent, they FATAL.
+   if [ "$(yq -r '.["dist-ai-tests"]["kicksecure-meta-packages"] // ""' "${cfg}")" = 'true' ]; then
+      kicksecure_meta_packages='true'
    fi
    ## Opt-in: install the static-analysis CLIs (zizmor, actionlint) a suite like
    ## static-review-untrusted-config-isolation drives. Neither is Debian-packaged,
@@ -300,6 +307,25 @@ if [ "${security_misc}" = 'true' ] \
    fi
 fi
 
+## kicksecure-meta-packages (a PUBLIC sibling repo): cloned HERE and guarded on the CI
+## layout for the same reasons as security-misc above.
+if [ "${kicksecure_meta_packages}" = 'true' ] \
+   && [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "${GITHUB_WORKSPACE}/dist-ai" ]; then
+   kmp_dir="${GITHUB_WORKSPACE}/kicksecure-meta-packages"
+   if [ ! -f "${kmp_dir}/debian/control" ]; then
+      ## 'ai' is the integration line, as in resolve-companion-ref.sh.
+      if git clone --depth 1 --branch ai --quiet \
+         https://github.com/org-ai-assisted/kicksecure-meta-packages.git "${kmp_dir}"; then
+         printf '%s\n' "dist-ai-tests-ci-config: cloned kicksecure-meta-packages -> ${kmp_dir}" >&2
+      else
+         printf '%s\n' 'dist-ai-tests-ci-config: kicksecure-meta-packages clone FAILED; the virtualbox-host toolchain guards will FATAL (loud, not a silent skip)' >&2
+      fi
+   fi
+   if [ -f "${kmp_dir}/debian/control" ] && [ -n "${GITHUB_ENV:-}" ]; then
+      printf '%s\n' "KICKSECURE_META_PACKAGES_REPO=${kmp_dir}" >> "${GITHUB_ENV}"
+   fi
+fi
+
 # shellcheck disable=SC2154  # GITHUB_OUTPUT: set by GitHub Actions (group redirect below)
 {
    printf '%s\n' "apt_packages=${apt_packages}"
@@ -309,6 +335,7 @@ fi
    printf '%s\n' "terminal_safe_corpus=${terminal_safe_corpus}"
    printf '%s\n' "secure_terminal=${secure_terminal}"
    printf '%s\n' "security_misc=${security_misc}"
+   printf '%s\n' "kicksecure_meta_packages=${kicksecure_meta_packages}"
    printf '%s\n' "static_analysis_tools=${static_analysis_tools}"
    printf '%s\n' "submodules=${submodules}"
    printf '%s\n' "apt_backports=${apt_backports}"

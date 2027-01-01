@@ -253,6 +253,25 @@ else
    fail "canary: an absent 'terminal-safe-corpus' key did not resolve to false"
 fi
 
+## ---- the 'kicksecure-meta-packages' opt-in reaches the workflow -----------
+## Without that checkout the virtualbox-host toolchain guards cannot run.
+meta_packages_cfg="${work_dir}/meta-packages.yml"
+printf '%s\n' 'dist-ai-tests:' '  kicksecure-meta-packages: true' > "${meta_packages_cfg}"
+checks=$(( checks + 1 ))
+if [ "$(resolve_key "${meta_packages_cfg}" kicksecure_meta_packages)" = 'true' ]; then
+   printf '%s\n' "ok: 'kicksecure-meta-packages: true' is emitted as kicksecure_meta_packages=true"
+else
+   fail "'kicksecure-meta-packages: true' did not reach the workflow as kicksecure_meta_packages=true"
+fi
+
+## CANARY: default OFF.
+checks=$(( checks + 1 ))
+if [ "$(resolve_key "${default_cfg}" kicksecure_meta_packages)" = 'false' ]; then
+   printf '%s\n' 'ok: canary: absent key resolves to kicksecure_meta_packages=false'
+else
+   fail "canary: an absent 'kicksecure-meta-packages' key did not resolve to false"
+fi
+
 printf '%s\n' "===== summary: ${checks} checks, ${failures} failure(s) ====="
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' 'FAILED: the CI apt package resolution is wrong' >&2

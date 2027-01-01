@@ -7,7 +7,7 @@
 
 ## Shared extraction for the virtualbox-host toolchain drift guards. SOURCED by
 ## virtualbox_host_toolchain_consistency_test.sh (offline) and
-## virtualbox_recommends_coverage_test.sh (needs the Oracle apt index); not a test
+## virtualbox_recommends_coverage_test.sh (fetches the Oracle apt index); not a test
 ## itself (no *_test.sh suffix). The callers set the strict shell options and
 ## 'set -o noglob' (these helpers rely on word-splitting unquoted token lists).
 ##
@@ -15,6 +15,7 @@
 ## dist-installer-cli and FAILS loudly (return 1) if their shape changes, rather
 ## than parsing arbitrary shell.
 ## style-ok: no-strict -- sourced-only fragment; the callers set the strict-mode preamble
+## style-ok: allow-apt-get -- 'update' of a private index only, which never prompts
 
 ## Resolve the installer path from a usability-misc checkout.
 vbox_installer_path() {
@@ -25,13 +26,50 @@ vbox_installer_path() {
    printf '%s\n' "${repo}/usr/bin/dist-installer-cli"
 }
 
-## Resolve the kicksecure-meta-packages control from a derivative-maker checkout.
+## Resolve the self-contained standalone from a usability-misc checkout.
+vbox_standalone_path() {
+   local installer
+   installer="$(vbox_installer_path)"
+   printf '%s\n' "${installer%/usr/bin/*}/usr/share/usability-misc/dist-installer-cli-standalone"
+}
+
+## Resolve the control file from a kicksecure-meta-packages checkout.
 vbox_meta_control_path() {
-   local dm="${DERIVATIVE_MAKER_DIR:-}"
-   if [ -z "${dm}" ]; then
-      dm="${HOME:-}/derivative-maker"
+   local repo="${KICKSECURE_META_PACKAGES_REPO:-}"
+   if [ -z "${repo}" ]; then
+      repo="${HOME:-}/derivative-maker/packages/kicksecure/kicksecure-meta-packages"
    fi
-   printf '%s\n' "${dm}/packages/kicksecure/kicksecure-meta-packages/debian/control"
+   printf '%s\n' "${repo}/debian/control"
+}
+
+## Fetch the Oracle VirtualBox index for this release into the empty directory $2 and set
+## the global array vbox_apt_opts, which points apt-get / apt-cache at that index only. No
+## root; the apt sources and lists of the machine are neither read nor written. $1 is the
+## probe printing the signing key the installer ships, so a key the installer could not use
+## fails here too. Return 1 on any fetch or signature error.
+vbox_oracle_index_fetch() {
+   local key_probe="$1" dir="$2" codename
+   # shellcheck disable=SC1091  # os-release: a system file, not part of this tree
+   codename="$(source /etc/os-release && printf '%s' "${VERSION_CODENAME}")" || return 1
+   mkdir --parents -- "${dir}/lists/partial" "${dir}/cache/archives/partial" "${dir}/sources.list.d" || return 1
+   bash -- "${key_probe}" > "${dir}/oracle.asc" || return 1
+   ## Oracle publishes amd64 only.
+   printf '%s\n' \
+      "deb [arch=amd64 signed-by=${dir}/oracle.asc] https://download.virtualbox.org/virtualbox/debian/ ${codename} contrib" \
+      > "${dir}/sources.list" || return 1
+   vbox_apt_opts=(
+      "--option=Dir::Etc::sourcelist=${dir}/sources.list"
+      "--option=Dir::Etc::sourceparts=${dir}/sources.list.d"
+      "--option=Dir::State::lists=${dir}/lists"
+      "--option=Dir::State::status=/dev/null"
+      "--option=Dir::Cache=${dir}/cache"
+      "--option=APT::Architecture=amd64"
+   )
+   ## Error-Mode=any: by default apt-get exits 0 when an index could not be fetched.
+   apt-get "${vbox_apt_opts[@]}" \
+      --option=APT::Update::Error-Mode=any \
+      --option=Acquire::Retries=3 \
+      update >&2 || return 1
 }
 
 ## Normalize a package-name list into a sorted space-delimited set. Folds any
