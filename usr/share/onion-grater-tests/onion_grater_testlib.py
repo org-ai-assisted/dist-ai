@@ -41,7 +41,18 @@ def load_onion_grater():
         print("      set ONION_GRATER_REPO to an onion-grater checkout.")
         ## style-ok: allow-skip: onion-grater is optional without ONION_GRATER_REPO
         sys.exit(77)
-    loader = importlib.machinery.SourceFileLoader("onion_grater", path)
+    return load_script("onion_grater", path)
+
+
+def load_merger():
+    """Import onion-grater-merger of the same tree."""
+    return load_script("onion_grater_merger",
+                       resolve_onion_grater()[0] + "-merger")
+
+
+def load_script(name, path):
+    """Import a Python script that has no .py suffix."""
+    loader = importlib.machinery.SourceFileLoader(name, path)
     spec = importlib.util.spec_from_loader(loader.name, loader)
     assert spec is not None
     module = importlib.util.module_from_spec(spec)

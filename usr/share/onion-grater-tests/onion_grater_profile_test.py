@@ -216,9 +216,33 @@ PROFILE_CASES = {
         ("DEL_ONION", ADDR + " evil", "BLOCK"),
     ],
     "40_wahay.yml": [
+        # Whonix: Wahay listens on all interfaces.
         ("ADD_ONION",
-         "NEW:ED25519-V3 Port=8181,127.0.0.1:8181 Port=64738,127.0.0.1:64738",
+         "NEW:ED25519-V3 Port=8181,0.0.0.0:10000 Port=12321,0.0.0.0:34567"
+         " Port=64738,0.0.0.0:59999",
          "ALLOW"),
+        ("ADD_ONION",
+         "NEW:ED25519-V3 Port=8181,127.0.0.1:10000 Port=12321,127.0.0.1:34567"
+         " Port=64738,127.0.0.1:59999",
+         "ALLOW"),
+        # Local ports outside of the range Wahay picks from.
+        ("ADD_ONION",
+         "NEW:ED25519-V3 Port=8181,0.0.0.0:9999 Port=12321,0.0.0.0:34567"
+         " Port=64738,0.0.0.0:59999",
+         "BLOCK"),
+        ("ADD_ONION",
+         "NEW:ED25519-V3 Port=8181,0.0.0.0:10000 Port=12321,0.0.0.0:22"
+         " Port=64738,0.0.0.0:59999",
+         "BLOCK"),
+        ("ADD_ONION",
+         "NEW:ED25519-V3 Port=8181,0.0.0.0:10000 Port=12321,0.0.0.0:34567"
+         " Port=64738,0.0.0.0:60000",
+         "BLOCK"),
+        # An extra onion port.
+        ("ADD_ONION",
+         "NEW:ED25519-V3 Port=8181,0.0.0.0:10000 Port=12321,0.0.0.0:34567"
+         " Port=64738,0.0.0.0:59999 Port=22,0.0.0.0:22222",
+         "BLOCK"),
         ("DEL_ONION", ADDR, "ALLOW"),
         ("DEL_ONION", ADDR + " evil", "BLOCK"),
         ("GETINFO", "version", "ALLOW"),
@@ -339,6 +363,51 @@ def run_bootstrap_rewrite(results):
                   done in rewrite_response(rule, reply), True)
 
 
+def run_wahay_rewrite(results):
+    print("== wahay: each onion port reaches Tor with its own local port ==")
+    commands, confs, _events = load_profile("40_wahay.yml")
+    session = Session.__new__(Session)
+    session.client_address = ("10.152.152.11", 0)
+    session.server_address = ("10.152.152.10", 0)
+    session.allowed_commands = build_commands(commands, confs)
+    request = ("NEW:ED25519-V3 Port=8181,0.0.0.0:10000"
+               " Port=12321,0.0.0.0:34567 Port=64738,0.0.0.0:59999")
+    rule = Session.get_rule(session, "ADD_ONION", request)
+    got = Session.rewrite_line(session, [rule], request) if rule else None
+    results.check("wahay ADD_ONION rewrite", got,
+                  "NEW:ED25519-V3 Port=8181,10.152.152.11:10000"
+                  " Port=12321,10.152.152.11:34567"
+                  " Port=64738,10.152.152.11:59999 Flags=DiscardPK")
+
+
+def run_merge(results):
+    print("== merger: every example merges with a default profile ==")
+    merger = onion_grater_testlib.load_merger()
+    default = """
+- hosts: ['*']
+  commands:
+    GETINFO: ['version']
+  events:
+    STREAM:
+      suppress: true
+"""
+    for name in sorted(os.listdir(PROFILE_DIR)):
+        with open(os.path.join(PROFILE_DIR, name), encoding="utf-8") as handle:
+            example = handle.read()
+        for order, texts in (("example first", (example, default)),
+                             ("default first", (default, example))):
+            merged = {}
+            try:
+                for text in texts:
+                    for entry in yaml.safe_load(text):
+                        merged = merger.merge_yml(merged, entry)
+                got = (merged["hosts"], merged["events"]["STREAM"])
+            except TypeError as error:
+                got = repr(error)
+            results.check("merge {0}, {1}".format(name, order), got,
+                          (["*"], {"suppress": True}))
+
+
 def main():
     print("onion-grater profile test harness")
     print("onion-grater: " + MODULE_PATH)
@@ -348,6 +417,8 @@ def main():
     run_profile_cases(results)
     run_reproductions(results)
     run_bootstrap_rewrite(results)
+    run_wahay_rewrite(results)
+    run_merge(results)
     print()
     total = results.passed + results.failed
     print("{0}/{1} checks passed".format(results.passed, total))
