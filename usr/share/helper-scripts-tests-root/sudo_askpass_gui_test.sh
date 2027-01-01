@@ -59,11 +59,18 @@ check 'sudo, cancel: the program does not run' test ! -e /run/test/program-uid
 ## sudo asks again after a wrong password.
 as_user timeout 30 "${program[@]}" > /run/test/stdout 2> /run/test/stderr < /dev/null &
 sudo_pid="$!"
-wait_until wayland_window askpass || true
-first_prompt_pid="$(pgrep --newest --exact yad)" || first_prompt_pid='none'
+# shellcheck disable=SC2317  # called by name
+new_prompt() {
+  local pid
+  pid="$(pgrep --newest --exact yad)" || return 1
+  [ "${pid}" != "${first_prompt_pid}" ] && wayland_window askpass
+}
+first_prompt_pid='none'
+check 'sudo: the prompt opens' wait_until new_prompt
+first_prompt_pid="$(pgrep --newest --exact yad)" || true
 answer_prompt 'wrong' Return || fail 'the prompt opens'
 check 'sudo, wrong password: the prompt closes' wait_until test ! -e "/proc/${first_prompt_pid}"
-check 'sudo, wrong password: the prompt opens again' wait_until wayland_window askpass
+check 'sudo, wrong password: the prompt opens again' wait_until new_prompt
 check 'sudo, wrong password: the program does not run' test ! -e /run/test/program-uid
 answer_prompt "${test_password}" Return || fail 'the prompt opens'
 exit_code=0

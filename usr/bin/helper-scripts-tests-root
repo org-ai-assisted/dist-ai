@@ -36,7 +36,7 @@ for variable in HELPER_SCRIPTS_REPO USABILITY_MISC_REPO ANON_GW_ANONYMIZER_CONFI
     missing=1
   fi
 done
-for tool in labwc openvt wlrctl wtype Xvfb xauth xhost xdotool yad pcmanfm-qt lxqt-sudo dbus-run-session sudoedit unshare flock; do
+for tool in labwc openvt wlrctl wtype Xvfb xauth xhost xdotool yad pcmanfm-qt lxqt-sudo xdg-open dbus-run-session sudoedit unshare flock; do
   if ! type -P "${tool}" >/dev/null; then
     printf '%s\n' "FATAL: missing program: ${tool}" >&2
     missing=1
@@ -56,7 +56,8 @@ trap cleanup EXIT
 pids=()
 tests=( "${tests_dir}"/*_test.sh )
 for test_script in "${tests[@]}"; do
-  timeout --kill-after=10 200 bash -- "${test_script}" > "${log_dir}/${test_script##*/}" 2>&1 < /dev/null &
+  ## KILL for the whole group: unshare ignores TERM and would leave the test running.
+  timeout --signal=KILL --kill-after=10 200 bash -- "${test_script}" > "${log_dir}/${test_script##*/}" 2>&1 < /dev/null &
   pids+=( "$!" )
 done
 

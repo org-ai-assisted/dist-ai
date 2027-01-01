@@ -55,17 +55,35 @@ check_viewer() {
   safe-rm --force -- /run/test/viewer-saw
 }
 
+## Usage: open_entry TYPE_COMMAND NAME RESULT_COMMAND [ARGUMENT...]
+## Types the name in the file manager and presses Return. Again if there is no result:
+## the keys are lost while the file manager still loads the folder.
+open_entry() {
+  local type_command name attempt
+  type_command="$1"
+  name="$2"
+  shift 2
+  for ((attempt = 0; attempt < 6; attempt++)); do
+    "${type_command}" "${name}"
+    if wait_attempts=30 wait_until "$@"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# shellcheck disable=SC2317  # called by name
+wayland_type() {
+  as_user wtype "$1"
+  as_user wtype -k Return
+}
+
 start_compositor 23
 shortcut Wayland
 check 'Wayland: the file manager opens' wait_until wayland_window tor
 check_eq "$(uid_of pcmanfm-qt)" '0' 'Wayland: the file manager runs as root'
-sleep 1
-as_user wtype hidden
-as_user wtype -k Return
-wait_until wayland_window hidden_service || true
-sleep 1
-as_user wtype hostname
-as_user wtype -k Return
+open_entry wayland_type hidden wayland_window hidden_service || true
+open_entry wayland_type hostname viewer_ran || true
 check_viewer Wayland
 pkill --exact pcmanfm-qt
 wait "${shortcut_pid}" || true
@@ -86,11 +104,12 @@ check 'X11: the password prompt opens' wait_until x_window 'LXQt sudo'
 x_type 'LXQt sudo' "${test_password}"
 check 'X11: the file manager opens' wait_until x_window '^tor'
 check_eq "$(uid_of pcmanfm-qt)" '0' 'X11: the file manager runs as root'
-sleep 1
-x_type '^tor' hidden
-wait_until x_window hidden_service || true
-sleep 1
-x_type hidden_service hostname
+# shellcheck disable=SC2317  # called by name
+x_type_in_file_manager() {
+  x_type '^(tor|hidden_service)' "$1"
+}
+open_entry x_type_in_file_manager hidden x_window hidden_service || true
+open_entry x_type_in_file_manager hostname viewer_ran || true
 check_viewer X11
 
 finish

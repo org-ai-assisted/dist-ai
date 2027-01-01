@@ -65,7 +65,7 @@ enter_namespace() {
     local exit_code
     exit_code=0
     ## The lock: VTs have no namespace, so two runs of the same test would share one.
-    flock --close -- "/run/lock/helper-scripts-tests-root-${0##*/}" \
+    flock -- "/run/helper-scripts-tests-root-${0##*/}.lock" \
       unshare --mount --net --pid --fork --kill-child --mount-proc --propagation private -- \
         bash -- "$0" --in-namespace || exit_code="$?"
     exit "${exit_code}"
@@ -74,6 +74,8 @@ enter_namespace() {
   umask 0022
   mount --types tmpfs --options mode=0755 tmpfs /run
   overlay /etc
+  ## sudo resolves the host name. There is no DNS in the network namespace.
+  printf '%s\n' "127.0.0.1 localhost $(uname --nodename)" > /etc/hosts
   # shellcheck disable=SC2154  # set by the runner
   overlay /usr "${HELPER_SCRIPTS_REPO}/usr" "${USABILITY_MISC_REPO}/usr" "${ANON_GW_ANONYMIZER_CONFIG_REPO}/usr"
   overlay /var/lib
@@ -111,9 +113,10 @@ as_user() {
 }
 
 ## Usage: wait_until COMMAND [ARGUMENT...]
+## Gives up after 10 seconds, or wait_attempts / 10.
 wait_until() {
   local attempt
-  for ((attempt = 0; attempt < 100; attempt++)); do
+  for ((attempt = 0; attempt < ${wait_attempts:-100}; attempt++)); do
     if "$@" >/dev/null 2>&1; then
       return 0
     fi
