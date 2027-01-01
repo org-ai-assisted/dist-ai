@@ -120,6 +120,8 @@ Build a derivative-maker image on the OVH host, NO docker, from DIR (default
 REPEATABLE and sets the explicit target set ('iso' is an ordinary member, e.g.
 '--target iso --target qcow2', or '--target qcow2' for a VM-only build); 'iso'
 builds only for the iso-capable flavors (kicksecure-lxqt / kicksecure-ci-tiny-do-not-use).
+A single Whonix flavor becomes an image of its own, not the combined Gateway+Workstation
+archive that --release-set builds.
 Omitting 'iso' from the set builds no ISO. --release-set builds the WHOLE idiomatic
 release set (all flavors, ISO for the iso-capable flavors, the per-arch VM targets)
 in ONE invocation with the derivative packages built ONCE -- use it instead of looping
@@ -731,6 +733,15 @@ main() {
    ## A global image property -> forward regardless of --multi-target (unlike the top-level
    ## --target, which must not leak into a per-flavor VM build).
    [ "${smbios_reader}" != "true" ] || build_args+=(--smbios-reader true)
+   ## By default, a Whonix gateway and workstation end up in one combined archive, which needs both
+   ## flavors in the same build. This builds a single one, so make it an image of its own.
+   if [ "${release_set}" != "true" ] && [ -z "${only_packages}" ]; then
+      case "${flavor}" in
+         whonix-*)
+            build_args+=(--standalone true)
+            ;;
+      esac
+   fi
 
    local build_rc=0 build_start
    build_start="@$(date +%s.%N)"
