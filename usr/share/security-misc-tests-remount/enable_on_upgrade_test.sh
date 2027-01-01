@@ -40,11 +40,12 @@ trap cleanup EXIT
 build_dir="${work_dir}/build"
 package_dir="${build_dir}/debian/security-misc-shared"
 mkdir --parents -- "${package_dir}/usr/lib/systemd/system" "${work_dir}/stubs"
-cp -- "${repo}/debian/control" "${repo}/debian/changelog" "${build_dir}/debian/"
-for name in "${unit}" sysinit-post.target; do
-  cp -- "${repo}/usr/lib/systemd/system/${name}${suffix}" "${package_dir}/usr/lib/systemd/system/${name}"
+cp -- "${repo}/debian/control" "${repo}/debian/changelog" "${repo}/debian/rules" "${build_dir}/debian/"
+for unit_file in "${repo}/usr/lib/systemd/system/"*"${suffix}"; do
+  name="${unit_file##*/}"
+  cp -- "${unit_file}" "${package_dir}/usr/lib/systemd/system/${name%"${suffix}"}"
 done
-( cd -- "${build_dir}" && dh_installsystemd --package security-misc-shared ) >&2
+make --directory="${build_dir}" --file=debian/rules override_dh_installsystemd >&2
 
 shopt -s nullglob
 snippets=(
@@ -106,7 +107,7 @@ install_released_version
 check_eq "$(setting)" disabled "the released version has it disabled"
 install_current_version 3:54.2-1
 check_eq "$(setting)" enabled "the upgrade enables it"
-check_eq "$(grep --count -- "systemctl disable ${unit}" "${work_dir}/log")" 1 "the upgrade says how to turn it off"
+check_eq "$(grep --count --fixed-strings -- "systemctl disable ${unit}" "${work_dir}/log")" 1 "the upgrade says how to turn it off"
 systemctl --root="${root}" disable "${unit}" >&2
 install_current_version 3:54.3-1
 check_eq "$(setting)" disabled "a later upgrade keeps it disabled by the administrator"
@@ -130,11 +131,20 @@ printf '%s\n' "disable ${unit}" > "${root}/etc/systemd/system-preset/10-admin.pr
 install_current_version 3:54.2-1
 check_eq "$(setting)" disabled "the upgrade respects a preset of the administrator"
 
-## debhelper's part restarts enabled units: 'noexec' would then apply during the upgrade.
-after_debhelper="$(< "${postinst}")"
-after_debhelper="${after_debhelper#*'#DEBHELPER#'}"
-check_eq "$(grep --count -- '^ *[^#]*/usr/libexec/security-misc/enable-remount-secure-once' <<< "${after_debhelper}")" 1 \
-  "the postinst calls it after debhelper's part"
+new_system masked-runtime
+install_released_version
+systemctl --root="${root}" mask --runtime "${unit}" >&2
+install_current_version 3:54.2-1
+check_eq "$(setting)" masked-runtime "the upgrade keeps it masked until the next boot"
+
+## 'noexec' must not apply during an upgrade. A restart of the target starts the service.
+restarted="$(grep -- 'deb-systemd-invoke' "${work_dir}/debhelper-postinst")"
+check_eq "$(grep --count --fixed-strings -- "'proc-hidepid.service'" <<< "${restarted}")" 1 "the package restarts other units"
+for name in "${unit}" sysinit-post.target; do
+  check_eq "$(grep --count --fixed-strings -- "'${name}'" <<< "${restarted}" || true)" 0 "the package does not start ${name}"
+done
+
+check_eq "$(grep --count -- '^ *[^#]*/usr/libexec/security-misc/enable-remount-secure-once' "${postinst}")" 1 "the postinst calls it"
 
 harness_summary
 exit "$(harness_rc)"
