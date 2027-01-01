@@ -1,0 +1,140 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## An upgrade must enable remount-secure.service if the installed version had it
+## disabled by its preset, but only once, and not against the administrator.
+##
+## Runs the debhelper step for units, the install script that it generates, and the
+## real enable-remount-secure-once on throwaway root folders.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=../dist-ai-tests-common/harness.bash
+source "${script_dir}/../dist-ai-tests-common/harness.bash"
+
+repo="${SECURITY_MISC_REPO:?}"
+suffix='#security-misc-shared'
+enable_once="${repo}/usr/libexec/security-misc/enable-remount-secure-once${suffix}"
+postinst="${repo}/debian/security-misc-shared.postinst"
+unit='remount-secure.service'
+
+work_dir="$(mktemp --directory)"
+# shellcheck disable=SC2317  # invoked by the EXIT trap
+cleanup() {
+  safe-rm --recursive --force -- "${work_dir}"
+}
+trap cleanup EXIT
+
+## The package content that debhelper looks at.
+build_dir="${work_dir}/build"
+package_dir="${build_dir}/debian/security-misc-shared"
+mkdir --parents -- "${package_dir}/usr/lib/systemd/system" "${work_dir}/stubs"
+cp -- "${repo}/debian/control" "${repo}/debian/changelog" "${build_dir}/debian/"
+for name in "${unit}" sysinit-post.target; do
+  cp -- "${repo}/usr/lib/systemd/system/${name}${suffix}" "${package_dir}/usr/lib/systemd/system/${name}"
+done
+( cd -- "${build_dir}" && dh_installsystemd --package security-misc-shared ) >&2
+
+shopt -s nullglob
+snippets=(
+  "${build_dir}"/debian/.debhelper/generated/security-misc-shared/postinst.*
+  "${build_dir}"/debian/security-misc-shared.postinst*.debhelper
+)
+shopt -u nullglob
+if [ "${#snippets[@]}" -eq 0 ]; then
+  printf '%s\n' "FATAL: dh_installsystemd generated no install script" >&2
+  exit 1
+fi
+cat -- "${snippets[@]}" > "${work_dir}/debhelper-postinst"
+
+## The generated script reloads and starts units on a machine with systemd.
+ln --symbolic -- /usr/bin/true "${work_dir}/stubs/deb-systemd-invoke"
+cat > "${work_dir}/stubs/systemctl" <<'EOS'
+#!/bin/bash
+if [[ " $* " = *" --root="* ]]; then
+  exec /usr/bin/systemctl "$@"
+fi
+EOS
+chmod -- +x "${work_dir}/stubs/systemctl"
+
+root=''
+## $1: name of a new, empty system.
+new_system() {
+  root="${work_dir}/$1"
+  mkdir --parents -- "${root}/usr/bin" "${root}/usr/lib/systemd/system-preset" "${root}/etc/systemd/system-preset"
+  ## deb-systemd-helper ignores presets if the root has no systemctl.
+  ln --symbolic -- /usr/bin/systemctl "${root}/usr/bin/systemctl"
+  cp --recursive -- "${package_dir}/usr/lib/systemd/system" "${root}/usr/lib/systemd/"
+}
+## $1: 'configure' argument of dpkg, the version installed before.
+run_debhelper() {
+  env PATH="${work_dir}/stubs:${PATH}" DPKG_ROOT="${root}" DPKG_MAINTSCRIPT_PACKAGE=security-misc-shared \
+    sh -e "${work_dir}/debhelper-postinst" configure "$1" >&2
+}
+install_released_version() {
+  printf '%s\n' "disable ${unit}" > "${root}/usr/lib/systemd/system-preset/50-security-misc.preset"
+  run_debhelper ''
+}
+## $1: as above.
+install_current_version() {
+  local rc=0
+  cp -- "${repo}/usr/lib/systemd/system-preset/50-security-misc.preset${suffix}" \
+    "${root}/usr/lib/systemd/system-preset/50-security-misc.preset"
+  run_debhelper "$1"
+  DPKG_ROOT="${root}" "${enable_once}" > "${work_dir}/log" 2>&1 || rc="$?"
+  cat -- "${work_dir}/log" >&2
+  check_eq "${rc}" 0 "${root##*/}: enable-remount-secure-once succeeds"
+}
+setting() {
+  ## Exits non-zero for a disabled unit, too.
+  systemctl --root="${root}" is-enabled "${unit}" || true
+}
+
+new_system upgrade
+install_released_version
+check_eq "$(setting)" disabled "the released version has it disabled"
+install_current_version 3:54.2-1
+check_eq "$(setting)" enabled "the upgrade enables it"
+check_eq "$(grep --count -- "systemctl disable ${unit}" "${work_dir}/log")" 1 "the upgrade says how to turn it off"
+systemctl --root="${root}" disable "${unit}" >&2
+install_current_version 3:54.3-1
+check_eq "$(setting)" disabled "a later upgrade keeps it disabled by the administrator"
+
+new_system fresh
+install_current_version ''
+check_eq "$(setting)" enabled "a new installation enables it"
+systemctl --root="${root}" disable "${unit}" >&2
+install_current_version 3:54.3-1
+check_eq "$(setting)" disabled "the first upgrade of a new installation keeps it disabled by the administrator"
+
+new_system masked
+install_released_version
+systemctl --root="${root}" mask "${unit}" >&2
+install_current_version 3:54.2-1
+check_eq "$(setting)" masked "the upgrade keeps it masked"
+
+new_system admin-preset
+install_released_version
+printf '%s\n' "disable ${unit}" > "${root}/etc/systemd/system-preset/10-admin.preset"
+install_current_version 3:54.2-1
+check_eq "$(setting)" disabled "the upgrade respects a preset of the administrator"
+
+## debhelper's part restarts enabled units: 'noexec' would then apply during the upgrade.
+after_debhelper="$(< "${postinst}")"
+after_debhelper="${after_debhelper#*'#DEBHELPER#'}"
+check_eq "$(grep --count -- '^ *[^#]*/usr/libexec/security-misc/enable-remount-secure-once' <<< "${after_debhelper}")" 1 \
+  "the postinst calls it after debhelper's part"
+
+harness_summary
+exit "$(harness_rc)"
