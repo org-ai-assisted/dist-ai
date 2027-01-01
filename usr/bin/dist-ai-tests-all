@@ -283,6 +283,7 @@ integration_suites=(
    secure-terminal-tests-mutation
    anon-gw-anonymizer-config-tests-root
    dm-release-run-tests-root
+   helper-scripts-tests-desktop
    helper-scripts-tests-root
    security-misc-tests-root
    ram-wipe-tests-root

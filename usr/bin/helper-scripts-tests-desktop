@@ -1,0 +1,63 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Runs usr/share/helper-scripts-tests-desktop/gsudo_desktop_test.sh in the desktop session of a
+## running, disposable Whonix-Gateway LXQt VM. Start it on the VirtualBox host, as the user who
+## runs the VM. Tests the packages that the VM has: upgrade it from a local repository first.
+##
+## Usage: helper-scripts-tests-desktop --vm NAME --role sysmaint|user
+## The role is the session that the VM was booted with. Run both: they test different things.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+vm=''
+role=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --vm)
+      vm="$2"
+      shift 2
+      ;;
+    --role)
+      role="$2"
+      shift 2
+      ;;
+    *)
+      printf '%s\n' "${0##*/}: ERROR: unknown argument: '$1'" >&2
+      exit 64
+      ;;
+  esac
+done
+
+if [ -z "${vm}" ]; then
+  printf '%s\n' "${0##*/}: SKIP: no --vm: needs a booted Whonix-Gateway desktop VM" >&2
+  ## style-ok: allow-skip: opt-in -- needs a VM, which the sweep does not have
+  exit 77
+fi
+case "${role}" in
+  sysmaint|user) ;;
+  *)
+    printf '%s\n' "${0##*/}: ERROR: --role sysmaint|user is required" >&2
+    exit 64
+    ;;
+esac
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+## In a shell of its own: vbox-exec-local uses a login shell, whose logout file fails with the
+## 'errexit' of the test, and a pass then has an exit code too. Not as standard input of that
+## shell: a program of the test could read it.
+{
+  printf '%s\n' "bash /dev/fd/3 3<<'END_OF_GSUDO_DESKTOP_TEST'"
+  cat -- "${script_dir}/../share/helper-scripts-tests-desktop/gsudo_desktop_test.sh"
+  printf '%s\n' 'END_OF_GSUDO_DESKTOP_TEST'
+} | vbox-exec-local --role "${role}" --timeout 240 "${vm}"
