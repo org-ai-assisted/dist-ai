@@ -5,12 +5,16 @@
 
 ## AI-Assisted
 
-## Runs usr/share/helper-scripts-tests-desktop/gsudo_desktop_test.sh in the desktop session of a
-## running, disposable Whonix-Gateway LXQt VM. Start it on the VirtualBox host, as the user who
-## runs the VM. Tests the packages that the VM has: upgrade it from a local repository first.
+## The tests of usr/share/helper-scripts-tests-desktop, which need a real desktop.
 ##
 ## Usage: helper-scripts-tests-desktop --vm NAME --role sysmaint|user
+## Runs gsudo_desktop_test.sh in the desktop session of a running, disposable Whonix-Gateway LXQt
+## VM. Start it on the VirtualBox host, as the user who runs the VM. Tests the packages that the VM
+## has: upgrade it from a local repository first.
 ## The role is the session that the VM was booted with. Run both: they test different things.
+##
+## Usage: helper-scripts-tests-desktop --qubes
+## Runs gsudo_qubes_test.sh in this Qubes qube.
 
 set -o errexit
 set -o nounset
@@ -20,10 +24,15 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+tests_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")/../share/helper-scripts-tests-desktop"
 vm=''
 role=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --qubes)
+      bash -- "${tests_dir}/gsudo_qubes_test.sh"
+      exit 0
+      ;;
     --vm)
       vm="$2"
       shift 2
@@ -40,8 +49,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "${vm}" ]; then
-  printf '%s\n' "${0##*/}: SKIP: no --vm: needs a booted Whonix-Gateway desktop VM" >&2
-  ## style-ok: allow-skip: opt-in -- needs a VM, which the sweep does not have
+  printf '%s\n' "${0##*/}: SKIP: no --vm or --qubes: needs a real desktop" >&2
+  ## style-ok: allow-skip: opt-in -- needs a real desktop, which the sweep does not have
   exit 77
 fi
 case "${role}" in
@@ -52,12 +61,11 @@ case "${role}" in
     ;;
 esac
 
-script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 ## In a shell of its own: vbox-exec-local uses a login shell, whose logout file fails with the
 ## 'errexit' of the test, and a pass then has an exit code too. Not as standard input of that
 ## shell: a program of the test could read it.
 {
   printf '%s\n' "bash /dev/fd/3 3<<'END_OF_GSUDO_DESKTOP_TEST'"
-  cat -- "${script_dir}/../share/helper-scripts-tests-desktop/gsudo_desktop_test.sh"
+  cat -- "${tests_dir}/gsudo_desktop_test.sh"
   printf '%s\n' 'END_OF_GSUDO_DESKTOP_TEST'
-} | vbox-exec-local --role "${role}" --timeout 240 "${vm}"
+} | vbox-exec-local --role "${role}" --timeout 240 -- "${vm}"

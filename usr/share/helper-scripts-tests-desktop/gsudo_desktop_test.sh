@@ -157,12 +157,17 @@ process_user_is() {
   [ "$(as_root ps -o user= -C "$1" | sort --unique | tr --delete ' \n')" = "$2" ]
 }
 
+## Here and below: 'check' turns errexit off, and a program that fails must not count as a pass.
 no_socket_left() {
-  [ -z "$(as_root find /run/user/0 -maxdepth 1 -name '*wayland*')" ]
+  local sockets
+  sockets="$(as_root find /run/user/0 -maxdepth 1 -name '*wayland*')" || return 1
+  [ -z "${sockets}" ]
 }
 
 root_has_no_x_access() {
-  ! xhost | grep --fixed-strings -- 'localuser:root' >/dev/null
+  local permissions
+  permissions="$(xhost)" || return 1
+  [[ "${permissions}" != *localuser:root* ]]
 }
 
 # shellcheck disable=SC2317  # reached only via the EXIT trap
