@@ -564,6 +564,20 @@ test_src_translate_color_disabled() {
   fi
 }
 
+test_src_translate_blockquote_newline() {
+  local arg out
+  for arg in 'run:<blockquote><code>C</code></blockquote>Then' \
+    'run:<br><blockquote><code>C</code></blockquote><br>Then' \
+    $'run:\n<blockquote><code>C</code></blockquote>\nThen'; do
+    out="$(run_sourced 'cli_translate_gui_markup "${ARG}"' "${arg}")"
+    if [ "${out}" = $'run:\n<code>C</code>\nThen' ]; then
+      pass "cli_translate_gui_markup: a quote block gets its own line"
+    else
+      fail "cli_translate_gui_markup: quote block runs into its neighbours (got '${out}')"
+    fi
+  done
+}
+
 test_src_translate_br_newline() {
   local out
   out="$(run_sourced 'cli_translate_gui_markup "${ARG}"' 'A<br>B')"
@@ -692,6 +706,7 @@ test_src_links_bare_url
 test_src_links_plain_unchanged
 test_src_translate_color_disabled
 test_src_translate_color_enabled
+test_src_translate_blockquote_newline
 test_src_translate_br_newline
 test_src_pretty_type_cli
 test_src_pretty_type_x

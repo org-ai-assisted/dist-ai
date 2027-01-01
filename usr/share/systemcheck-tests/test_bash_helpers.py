@@ -109,6 +109,37 @@ class TestRemediationInstructions(SystemcheckTestBase):
         )
         self.assertIn('sudo dpkg --configure -a', out)
 
+    def _persistent(self, setup: str) -> str:
+        return run_sourced(
+            fragment_sources(),
+            'remediation_instructions_persistent "dpkg --configure -a" "Then reboot."',
+            setup='booted_in_sysmaint_session=false\n'
+                  'user_sysmaint_split_installed=false\n'
+                  'start_menu_instructions_system_first_part="Domain: work -"\n'
+                  'persistent_changes_start_menu_instructions_first_part="Template: deb -"\n'
+                  'qubes_name_of_vm=work\n' + setup,
+        )
+
+    def test_persistent_fix_goes_to_the_qubes_template(self) -> None:
+        ## Qubes discards a change to the root file system of these VMs at shutdown.
+        for persistence in ('rw-only', 'none', ''):
+            with self.subTest(persistence=persistence):
+                out = self._persistent(
+                    f'qubes_detected=true\nqubes_vm_persistence={persistence}')
+                self.assertIn('Template: deb - Terminal', out)
+                self.assertIn('sudo dpkg --configure -a', out)
+                self.assertIn('shut down the Template and restart <code>work</code>', out)
+                self.assertNotIn('Domain: work', out)
+                self.assertNotIn('Then reboot.', out)
+
+    def test_persistent_fix_stays_in_a_vm_that_keeps_it(self) -> None:
+        for setup in ('qubes_detected=false',
+                      'qubes_detected=true\nqubes_vm_persistence=full'):
+            with self.subTest(setup=setup):
+                out = self._persistent(setup)
+                self.assertIn('Domain: work - Terminal', out)
+                self.assertTrue(out.rstrip().endswith('Then reboot.'), out)
+
 
 if __name__ == '__main__':
     unittest.main()

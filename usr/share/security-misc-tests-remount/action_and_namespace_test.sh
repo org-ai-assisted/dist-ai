@@ -62,6 +62,7 @@ run_rs() {
   out="$(PATH="${stub_dir}:${PATH}" HELPER_SCRIPTS_PATH=/nonexistent \
     RS_MOUNT_LOG="${mount_log}" \
     remount_secure_cmdline_file=/dev/null \
+    remount_secure_mounts_file=/proc/self/mounts \
     remount_secure_runtime_dir="${run_dir}" \
     remount_secure_user_runtime_dir_base="${test_dir}/user" \
     remount_secure_qubes_marker=/nonexistent \

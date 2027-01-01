@@ -122,10 +122,13 @@ class RemountCheckNoWriteTest(unittest.TestCase):
 
     def test_check_reads_the_mounts_of_the_system(self) -> None:
         """In a mount namespace of its own, as 'sudo' has, the answer stays the same."""
+        env = {name: value for name, value in os.environ.items()
+               if name not in ("remount_secure_mounts_file", "NEWROOT")}
+
         def audit(*prefix: str) -> "list[str]":
             result = subprocess.run(
                 [*prefix, "bash", "--", self.rs_bin, "--check", "3"],
-                capture_output=True, text=True, timeout=120, check=False)
+                capture_output=True, text=True, timeout=120, check=False, env=env)
             lines = [line for line in result.stdout.splitlines() if "'/mnt'" in line]
             self.assertTrue(lines, result.stdout + result.stderr)
             return lines

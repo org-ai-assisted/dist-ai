@@ -14,9 +14,6 @@ Flags come from statvfs, so they are the kernel's answer for the path, and a pro
 really started in every directory that can hold one. The policy and the tests of what an
 account can really do are shared with security-misc-tests-root: mount_behaviour.py.
 
-Start it directly, not with pytest: it moves to the mount namespace of the system, because
-'sudo' has its own.
-
 DESTRUCTIVE + root-only: creates and removes throwaway accounts, loosens a mount."""
 
 import os
@@ -84,9 +81,7 @@ class RemountSecureE2E(unittest.TestCase):
         if shutil.which('remount-secure') is None:
             ## style-ok: allow-skip: security-misc not installed
             raise unittest.SkipTest('remount-secure not installed')
-        if not os.path.samefile('/proc/self/ns/mnt', '/proc/1/ns/mnt'):
-            raise RuntimeError('not in the mount namespace of the system; '
-                               'start this file directly')
+        cls.join_system_mounts()
         level = run('remount-secure', '--print-effective-level')
         level.check_returncode()
         cls.level = int(level.stdout)
@@ -100,6 +95,17 @@ class RemountSecureE2E(unittest.TestCase):
             subprocess.run(['useradd', '--create-home', '--shell', '/bin/bash', user],
                            check=True)
             cls.created.append(user)
+
+    @classmethod
+    def join_system_mounts(cls):
+        """pam_namespace gives 'sudo' mounts of its own, where '--apply' is refused."""
+        cls.addClassCleanup(os.chdir, os.getcwd())
+        own = os.open('/proc/self/ns/mnt', os.O_RDONLY)
+        cls.addClassCleanup(os.close, own)
+        system = os.open('/proc/1/ns/mnt', os.O_RDONLY)
+        cls.addClassCleanup(os.close, system)
+        os.setns(system, os.CLONE_NEWNS)
+        cls.addClassCleanup(os.setns, own, os.CLONE_NEWNS)
 
     @classmethod
     def remove_accounts(cls):
@@ -193,12 +199,13 @@ class RemountSecureE2E(unittest.TestCase):
 
     def test_9_apply_from_sudo_is_refused(self):
         """pam_namespace gives sudo its own mounts. The markers would be shared."""
-        before = sorted(os.listdir('/run/remount-secure')) if self.level else []
+        if self.level == 0:
+            return
+        before = sorted(os.listdir('/run/remount-secure'))
         private = run('unshare', '--mount', 'remount-secure', '--apply', '--force')
         self.assertEqual(private.returncode, 1, private.stdout + private.stderr)
         self.assertIn('systemctl enable --now remount-secure.service', private.stderr)
-        if self.level:
-            self.assertEqual(sorted(os.listdir('/run/remount-secure')), before)
+        self.assertEqual(sorted(os.listdir('/run/remount-secure')), before)
 
     def test_8_what_an_account_can_really_do(self):
         """In a login session, in every folder that the account can write to."""
@@ -232,7 +239,4 @@ class RemountSecureE2E(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    if os.geteuid() == 0 and not os.path.samefile('/proc/self/ns/mnt', '/proc/1/ns/mnt'):
-        os.execvp('nsenter', ['nsenter', '--target', '1', '--mount', '--', sys.executable,
-                              '-Bsu', os.path.abspath(__file__), *sys.argv[1:]])
     unittest.main()

@@ -140,6 +140,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         r = run_check_scenario(
             self.check(self.FILE), 'check_mount_options',
             env_setup=('verbose=%d\nSTUB_LEVEL=3\nSTUB_SERVICE=disabled\n'
+                       'qubes_detected=false\n'
                        'booted_in_sysmaint_session=true' % verbose),
             stubs=DEVIATION_STUB)
         self.assertTrue(r.has_severity('warning'))
