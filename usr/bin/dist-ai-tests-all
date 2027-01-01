@@ -281,6 +281,7 @@ integration_suites=(
    sdwdate-gui-tests-verify
    secure-terminal-tests-apparmor
    secure-terminal-tests-mutation
+   helper-scripts-tests-root
    security-misc-tests-root
    ram-wipe-tests-root
    user-sysmaint-split-tests-root
@@ -561,6 +562,16 @@ wire() {
          privleap_repo="$( pkg_dir privleap )"
          if [ -n "${privleap_repo}" ]; then
             wire_env+=( "PRIVLEAP_REPO=${privleap_repo}" )
+         fi
+         ;;
+      helper-scripts)
+         wire_env=( "HELPER_SCRIPTS_REPO=${hs}" )
+         ## Unknown: the suite inherits those of the caller.
+         if [ -n "$( pkg_dir usability-misc )" ]; then
+            wire_env+=( "USABILITY_MISC_REPO=$( pkg_dir usability-misc )" )
+         fi
+         if [ -n "$( pkg_dir anon-gw-anonymizer-config )" ]; then
+            wire_env+=( "ANON_GW_ANONYMIZER_CONFIG_REPO=$( pkg_dir anon-gw-anonymizer-config )" )
          fi
          ;;
       lockfile)
@@ -1613,7 +1624,7 @@ wire() {
 suite_component() {
    local base="${1%%-tests*}"
    case "${base}" in
-      check-ref-commits-for-unicode|grep-find-unicode-wrapper|unicode-show|stcat-family|stdisplay|strip-markup|sanitize-string|lockfile|lock-screen|set-keyboard-layout|git-meld|onion-time-pre-script|helper-scripts-lib)
+      check-ref-commits-for-unicode|grep-find-unicode-wrapper|unicode-show|stcat-family|stdisplay|strip-markup|sanitize-string|lockfile|lock-screen|set-keyboard-layout|git-meld|onion-time-pre-script|helper-scripts-lib|helper-scripts)
          printf '%s' 'helper-scripts'
          ;;
       developer-meta-files|github-org-tools|dm-virtualbox-wiki-links)
