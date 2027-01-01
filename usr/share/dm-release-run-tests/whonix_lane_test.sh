@@ -450,12 +450,32 @@ check "built provision: the existing VM is deleted through vbox-exec-local as-ow
 export rt_origin='built'
 printf '%s' "" > "${VBOX_LOG}"
 rc_h1=0
-( export REFUSE_VM='Whonix-Gateway-CLI'; rt_provision_pair persist-inst-whonix 18.2.3.0-g9999 ) >/dev/null 2>&1 || rc_h1=$?
+export REFUSE_VM='Whonix-Gateway-CLI'
+( rt_provision_pair persist-inst-whonix 18.2.3.0-g9999 ) >/dev/null 2>&1 || rc_h1=$?
 export rt_origin='downloaded'
 check "built provision over an unreachable running VM: aborts SETUP_RC(2)" \
    "$([ "${rc_h1}" = '2' ] && printf '%s' "true" || printf '%s' "false")"
 check "built provision over an unreachable running VM: no delete, no import" \
    "$([ ! -s "${VBOX_LOG}" ] && printf '%s' "true" || printf '%s' "false")"
+
+## The Workstation is the one that cannot be reached: the Gateway must survive too.
+## Canary: a loop that checks and deletes one VM after the other deletes the Gateway first.
+export rt_origin='built'
+printf '%s' "" > "${VBOX_LOG}"
+rc_h1w=0
+export REFUSE_VM='Whonix-Workstation-CLI'
+( rt_provision_pair persist-inst-whonix 18.2.3.0-g9999 ) >/dev/null 2>&1 || rc_h1w=$?
+export rt_origin='downloaded'
+check "built provision over an unreachable Workstation: aborts SETUP_RC(2), Gateway untouched" \
+   "$([ "${rc_h1w}" = '2' ] && [ ! -s "${VBOX_LOG}" ] && printf '%s' "true" || printf '%s' "false")"
+
+## The official path: dist-installer-cli would delete the running VM.
+printf '%s' "" > "${DIST_ARGV}"
+rc_h1o=0
+( rt_provision_pair persist-leak-whonix 18.2.3.5 ) >/dev/null 2>&1 || rc_h1o=$?
+unset REFUSE_VM
+check "official provision over an unreachable running VM: aborts SETUP_RC(2), no dist-installer-cli" \
+   "$([ "${rc_h1o}" = '2' ] && [ ! -s "${DIST_ARGV}" ] && printf '%s' "true" || printf '%s' "false")"
 
 ## Case H2 (built pair, unreadable ova): the account-readability precheck must abort SETUP_RC
 ## BEFORE any destructive unregister/import, so an unreadable ova never destroys the existing

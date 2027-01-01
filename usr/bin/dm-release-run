@@ -1213,6 +1213,24 @@ rt_vbox_vm() {
    VBOX_EXEC_VBOXMANAGE="${VBOXMANAGE}" vbox-exec-local "${vm}" as-owner --host-user "${account}" -- "${VBOXMANAGE}" "$@"
 }
 
+## Power off the given VMs of account $1, as far as they exist. Every VM is checked before the first
+## one is touched: a pair must not lose one half because the other half cannot be reached.
+rt_stop_vms() {
+   local account="$1" vm running
+   shift
+   for vm in "$@"; do
+      rt_vbox_vm "${account}" "${vm}" list runningvms >/dev/null \
+         || die "${SETUP_RC}" "cannot tell whether VM '${vm}' of '${account}' runs; nothing was changed"
+   done
+   for vm in "$@"; do
+      rt_vbox_vm "${account}" "${vm}" controlvm "${vm}" poweroff >/dev/null 2>&1 || true
+      running="$(rt_vbox_vm "${account}" "${vm}" list runningvms)" \
+         || die "${SETUP_RC}" "cannot tell whether VM '${vm}' of '${account}' runs"
+      [[ "${running}" != *"\"${vm}\""* ]] \
+         || die "${SETUP_RC}" "VM '${vm}' of '${account}' does not power off"
+   done
+}
+
 rt_import_one_ova() {
    ## $4 (ws_vm) OPTIONAL: when set, ${ova} is the UNIFIED Whonix appliance and the import also
    ## names its second virtual system (vsys 1 = Workstation) -- one `VBoxManage import` call for
@@ -1228,9 +1246,9 @@ rt_import_one_ova() {
    ## Idempotent re-provision: drop any same-named VM(s) first (a fresh account has none).
    ## Mirrors dist-installer-cli --destroy-existing-guest so a re-import never collides.
    local drop
+   rt_stop_vms "${account}" "${vm}" ${ws_vm:+"${ws_vm}"}
    for drop in "${vm}" ${ws_vm:+"${ws_vm}"}; do
       sudo -u "${account}" -- "${VBOXMANAGE}" showvminfo "${drop}" >/dev/null 2>&1 || continue
-      rt_vbox_vm "${account}" "${drop}" controlvm "${drop}" poweroff >/dev/null 2>&1 || true
       rt_vbox_vm "${account}" "${drop}" unregistervm "${drop}" --delete \
          || die "${SETUP_RC}" "could not remove the existing VM '${drop}' of '${account}'"
    done
@@ -1308,6 +1326,9 @@ rt_provision_pair() {
       ## matches what the sysmaint-invoker path does automatically, without needing sysmaint.
       account_home="$(getent passwd "${account}" | cut -d: -f6)"
       [ -n "${account_home}" ] || die "${SETUP_RC}" "cannot resolve home for '${account}'"
+      ## dist-installer-cli deletes the old pair through a plain sudo, which can call a running VM
+      ## powered off.
+      rt_stop_vms "${account}" "${gw}" "${ws}"
       log info "importing whonix ${version} pair under ${account} via ${DIST_INSTALLER_CLI} (as ${DIST_INSTALLER_USER}, prefix ${account_home})"
       ## Invoke as the sudo-capable invoker (NOT root -- dist-installer-cli refuses root);
       ## --user="${account}" is the INSTALL target (the leak account), distinct from the invoker.
