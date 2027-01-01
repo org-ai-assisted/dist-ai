@@ -180,14 +180,14 @@ class TestRpcCalls(ClientResetMixin):
             client, 'generic_rpc_call', new=mock.AsyncMock()
         ) as rpc:
             await client.set_client_name('host')
-        self.assertEqual(rpc.await_args[0][0], b'set_client_name host')
+        self.assertEqual(rpc.await_args_list[0][0][0], b'set_client_name host')
 
     async def test_set_sdwdate_status_escapes(self) -> None:
         with mock.patch.object(
             client, 'generic_rpc_call', new=mock.AsyncMock()
         ) as rpc:
             await client.set_sdwdate_status('success', 'a b\n\\c')
-        payload = rpc.await_args[0][0]
+        payload = rpc.await_args_list[0][0][0]
         self.assertTrue(payload.startswith(b'set_sdwdate_status success '))
         self.assertIn(b'\\040', payload)
         self.assertIn(b'\\012', payload)
@@ -198,7 +198,7 @@ class TestRpcCalls(ClientResetMixin):
             client, 'generic_rpc_call', new=mock.AsyncMock()
         ) as rpc:
             await client.set_sdwdate_status('busy', 'e\u0301' + 'x' * 5000)
-        payload = rpc.await_args[0][0]
+        payload = rpc.await_args_list[0][0][0]
         ## Non-ASCII replaced with '?', message capped well under the frame.
         self.assertLessEqual(len(payload), 1100)
 
