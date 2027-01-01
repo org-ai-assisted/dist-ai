@@ -393,11 +393,19 @@ sudo --non-interactive "DISPLAY=${DISPLAY-}" bash "$0" "$@"
 chown --recursive root:root "/home/$1/bashselfsudo"
 EOF
 
-## VULN: '-u' is an option of the interpreter, not of sudo. The group is not a user.
+## VULN: '-u' is an option of the interpreter, not of sudo.
 write 'packages/kicksecure/targetpkg/usr/bin/vuln-python-selfsudo' <<'EOF'
 #!/bin/bash
-\sudo --non-interactive -u root -gusers -- python3 -u -B "$0" "$@"
+\sudo --non-interactive python3 -u -B "$0" "$@"
 chown --recursive root:root "/home/$1/pythonselfsudo"
+EOF
+
+## VULN: a group with a 'u' in its name is not an account. First, so that it is read
+## before '-u root'.
+write 'packages/kicksecure/targetpkg/usr/bin/vuln-group-selfsudo' <<'EOF'
+#!/bin/bash
+sudo -gusers -u root -- "$0" "$@"
+chown --recursive root:root "/home/$1/groupselfsudo"
 EOF
 
 ## VULN: after '--', '-u' is not an option of sudo.
