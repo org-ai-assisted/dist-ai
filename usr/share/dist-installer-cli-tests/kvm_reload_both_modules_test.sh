@@ -73,6 +73,11 @@ root_cmd() {
             shift
             break
             ;;
+         *)
+            ## Guessing here could turn a broken reload into a pass.
+            printf '%s\n' "FATAL: this model of modprobe does not know '$1'; extend it." >&2
+            exit 1
+            ;;
       esac
       shift
    done
@@ -80,6 +85,7 @@ root_cmd() {
       for word in "$@"; do
          loaded=" ${loaded} "
          loaded="${loaded/ ${word} / }"
+         unloaded="${unloaded} ${word}"
       done
       return 0
    fi
@@ -90,8 +96,19 @@ root_cmd() {
 fail_count=0
 for variant in kvm_amd kvm_intel; do
    loaded="kvm ${variant}"
-   disable_kvm_virt_at_load >/dev/null 2>&1
+   unloaded=""
+   disable_kvm_virt_at_load </dev/null >/dev/null
    for module in kvm "${variant}"; do
+      ## Without an unload the check below would pass for any reload.
+      case " ${unloaded} " in
+         *" ${module} "*)
+            printf '%s\n' "PASS: ${variant}: '${module}' was unloaded"
+            ;;
+         *)
+            printf '%s\n' "FAIL: ${variant}: '${module}' was never unloaded" >&2
+            fail_count=$(( fail_count + 1 ))
+            ;;
+      esac
       if kernel_module_loaded_check "${module}"; then
          printf '%s\n' "PASS: ${variant}: '${module}' is loaded again"
       else
