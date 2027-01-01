@@ -121,7 +121,8 @@ Depends: ${misc:Depends},
  lvm2,
  iproute2,
  nftables,
- systemd-container
+ systemd-container,
+ bubblewrap
 ## zsh: the guest login shell (grml-zsh) the kvm-exec-local execution-proof lane
 ## (private-ai-config-tests) drives to prove the typed serial line runs byte-exact.
 ## cryptsetup + lvm2: vbox-disk-extract / vbox-disk-mount open a LUKS volume and an

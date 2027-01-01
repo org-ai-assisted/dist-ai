@@ -2031,7 +2031,20 @@ run_suite() {
       for wired in "${wire_env[@]}"; do
          [[ "${wired}" != PATH=* ]] || root_path="${wired#PATH=}"
       done
-      wire_env+=(
+      ## Nor the folder of use_exec_tmpdir, nor the checkouts that wire() leaves to the
+      ## caller. First in the list: the values of wire() win.
+      local name
+      local -a inherited=()
+      while read -r name; do
+         case "${name}" in
+            TMPDIR|TMP|*_REPO)
+               inherited+=( "${name}=${!name}" )
+               ;;
+         esac
+      done < <( compgen -e )
+      wire_env=(
+         "${inherited[@]}"
+         "${wire_env[@]}"
          "PATH=${root_path}:/usr/local/sbin:/usr/sbin:/sbin"
          "PYTHONDONTWRITEBYTECODE=1"
          "DIST_AI_ROOT_LANE=1"

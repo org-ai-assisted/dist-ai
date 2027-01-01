@@ -25,7 +25,9 @@ if [ "$(id --user)" -ne 0 ]; then
   ## style-ok: allow-skip: needs root -- runs in dist-ai-root-lane.sh / OVH sandbox
   exit 77
 fi
-if [ ! -d "${ANON_GW_ANONYMIZER_CONFIG_REPO:-}/usr/libexec/anon-gw-anonymizer-config" ]; then
+## Empty: the folder below would be the one of the installed package.
+if [ -z "${ANON_GW_ANONYMIZER_CONFIG_REPO:-}" ] \
+  || [ ! -d "${ANON_GW_ANONYMIZER_CONFIG_REPO}/usr/libexec/anon-gw-anonymizer-config" ]; then
   printf '%s\n' "FATAL: ANON_GW_ANONYMIZER_CONFIG_REPO is not a checkout: '${ANON_GW_ANONYMIZER_CONFIG_REPO:-}'" >&2
   exit 1
 fi

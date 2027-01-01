@@ -53,6 +53,7 @@ printf '%s\n' '#!/bin/bash' \
 # shellcheck disable=SC2016  # expanded by the fake suite
 printf '%s\n' '#!/bin/bash' \
    'echo "sudo=${VIA_SUDO:-no} lane=${DIST_AI_ROOT_LANE:-} wired=${WIRED:-} path=${PATH}"' \
+   'echo "tmp=${TMPDIR:-},${TMP:-} inherited=${INHERITED_REPO:-} both=${BOTH_REPO:-}"' \
    > "${mydir}/demo-tests-root"
 cp -- "${mydir}/demo-tests-root" "${mydir}/demo-tests"
 chmod 0755 -- "${work}/bin/id" "${work}/bin/sudo" "${mydir}/demo-tests-root" "${mydir}/demo-tests"
@@ -62,7 +63,9 @@ emit() { :; }
 effective_timeout() { printf '%s' "$2"; }
 skip_is_fatal() { return 1; }
 # shellcheck disable=SC2034  # used by run_suite
-wire() { wire_env=( WIRED=yes "PATH=/wired/bin:/usr/bin:/bin" ); }
+wire() { wire_env=( WIRED=yes "PATH=/wired/bin:/usr/bin:/bin" BOTH_REPO=/wired ); }
+## wire() leaves some checkouts to the caller, and use_exec_tmpdir sets the folder for programs.
+export TMPDIR="${work}" TMP="${work}" INHERITED_REPO='/with space' BOTH_REPO='/caller'
 # shellcheck disable=SC2034  # used by run_suite
 declare -A suite_elapsed_map
 # shellcheck disable=SC2034  # used by run_suite
@@ -86,9 +89,12 @@ check() {
    fi
 }
 
-plain='sudo=no lane= wired=yes path=/wired/bin:/usr/bin:/bin'
-check 'root suite, user, sandbox: with sudo, keeps the wiring, has sbin' 1000 1 demo-tests-root \
-   'sudo=yes lane=1 wired=yes path=/wired/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin'
+environment="tmp=${work},${work} inherited=/with space both=/wired"
+plain="sudo=no lane= wired=yes path=/wired/bin:/usr/bin:/bin
+${environment}"
+check 'root suite, user, sandbox: with sudo, keeps the environment, has sbin' 1000 1 demo-tests-root \
+   "sudo=yes lane=1 wired=yes path=/wired/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
+${environment}"
 check 'root suite, not in the sandbox: no sudo' 1000 '' demo-tests-root "${plain}"
 check 'root suite, already root: no sudo' 0 1 demo-tests-root "${plain}"
 check 'other suite: no sudo' 1000 1 demo-tests "${plain}"
