@@ -116,7 +116,48 @@ printf '%s\n' local > "${sub}/file"
 run_bump
 check "local change: pin stays" "${c0}" "$(pin)"
 check "local change: kept" local "$(cat -- "${sub}/file")"
-check "local change: reported" 1 "$(grep --count 'NOTE: sub (upstream-only; local changes' <<< "${output}" || true)"
+check "local change: reported" 1 "$(grep --count 'NOTE: sub (upstream-only; local work' <<< "${output}" || true)"
+
+make_fixture untracked
+git_fx -C "${sub}" checkout -q --detach "${c1}"
+git_fx -C "${sub}" rm -q file
+printf '%s\n' added > "${sub}/new"
+git_fx -C "${sub}" add new
+git_fx -C "${sub}" commit -q -m c3
+c3="$(head_of_sub)"
+git_fx -C "${sub}" update-ref refs/remotes/org-ai-assisted/master "${c3}"
+git_fx -C "${super}" update-index --add --cacheinfo "160000,${c3},sub"
+git_fx -C "${super}" update-ref refs/remotes/org-ai-assisted/master \
+  "$(git_fx -C "${super}" commit-tree -m master "$(git_fx -C "${super}" write-tree)")"
+git_fx -C "${super}" update-index --add --cacheinfo "160000,${c0},sub"
+git_fx -C "${sub}" checkout -q --detach "${c0}"
+printf '%s\n' mine > "${sub}/new"
+run_bump
+check "untracked file in the way: exit code" 0 "${rc}"
+check "untracked file in the way: pin stays" "${c0}" "$(pin)"
+check "untracked file in the way: kept" mine "$(cat -- "${sub}/new")"
+
+make_fixture other-branch
+git_fx -C "${sub}" checkout -q -b backport
+run_bump
+check "other branch: pin stays" "${c0}" "$(pin)"
+check "other branch: not moved" "${c0}" "$(git -C "${sub}" rev-parse refs/heads/backport)"
+
+make_fixture bisect
+git_fx -C "${sub}" bisect start "${c2}" "${c0}" >/dev/null 2>&1
+git_fx -C "${sub}" checkout -q --detach "${c0}"
+run_bump
+check "bisect: pin stays" "${c0}" "$(pin)"
+check "bisect: checkout not moved" "${c0}" "$(head_of_sub)"
+
+make_fixture unfinished-merge
+git_fx -C "${sub}" commit -q --allow-empty -m empty
+empty="$(head_of_sub)"
+git_fx -C "${sub}" checkout -q --detach "${c0}"
+git_fx -C "${sub}" merge --no-ff --no-commit "${empty}" >/dev/null 2>&1
+run_bump
+check "unfinished merge: exit code" 0 "${rc}"
+check "unfinished merge: pin stays" "${c0}" "$(pin)"
 
 make_fixture own-commit
 git_fx -C "${sub}" commit -q --allow-empty -m own

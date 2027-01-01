@@ -153,7 +153,7 @@ follow_paths=()
 follow_shas=()
 
 classify_upstream_only() {
-   local path sub pin_sha target_sha dirty
+   local path sub pin_sha target_sha blocker state state_path
    path="$1"
    sub="${top}/${path}"
 
@@ -173,9 +173,27 @@ classify_upstream_only() {
       skipped_notes+=( "${path} (upstream-only; master pins ${target_sha:0:12}, which is not on ${AI_REMOTE}; publish or fetch, then re-run)" )
       return 0
    fi
-   dirty="$( git -C "${sub}" status --porcelain --untracked-files=no 2>&1 )" || dirty="unreadable"
-   if [ -n "${dirty}" ] || ! git -C "${sub}" merge-base --is-ancestor HEAD "${target_sha}" 2>/dev/null; then
-      skipped_notes+=( "${path} (upstream-only; local changes or commits block the move to ${target_sha:0:12})" )
+   ## The checkout moves too, so nothing of a session may be in its way: untracked files
+   ## (the fast-forward can collide with them), commits, a branch other than master, or
+   ## an unfinished operation, which a clean 'git status' does not show.
+   blocker="$( git -C "${sub}" status --porcelain 2>&1 )" || blocker="unreadable"
+   git -C "${sub}" merge-base --is-ancestor HEAD "${target_sha}" 2>/dev/null || blocker="commits"
+   case "$( git -C "${sub}" symbolic-ref --quiet HEAD 2>/dev/null || true )" in
+      ""|refs/heads/master)
+         true
+         ;;
+      *)
+         blocker="branch"
+         ;;
+   esac
+   for state in MERGE_HEAD rebase-merge rebase-apply BISECT_LOG; do
+      state_path="$( git -C "${sub}" rev-parse --path-format=absolute --git-path "${state}" )"
+      if [ -e "${state_path}" ]; then
+         blocker="${state}"
+      fi
+   done
+   if [ -n "${blocker}" ]; then
+      skipped_notes+=( "${path} (upstream-only; local work in the checkout blocks the move to ${target_sha:0:12})" )
       return 0
    fi
 
