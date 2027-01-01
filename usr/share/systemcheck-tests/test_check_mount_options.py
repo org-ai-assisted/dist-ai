@@ -115,6 +115,8 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         r = run_check_scenario(self.check(self.FILE), 'check_mount_options',
                                env_setup='verbose=1\nSTUB_LEVEL=3', stubs=CLEAN_STUB)
         self.assertTrue(r.has_severity('info'))
+        self.assertIn('Mount Options Hardening Test Result</a>: <font color="green">OK.</font>',
+                      r.joined())
         self.assertFalse(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '0')
 
