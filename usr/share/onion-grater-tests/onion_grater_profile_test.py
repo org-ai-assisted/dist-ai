@@ -396,7 +396,8 @@ def run_merge(results):
             example = handle.read()
         for order, texts in (("example first", (example, default)),
                              ("default first", (default, example))):
-            merged = {}
+            merged: dict = {}
+            got: object
             try:
                 for text in texts:
                     for entry in yaml.safe_load(text):
