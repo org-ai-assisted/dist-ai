@@ -158,7 +158,9 @@ run_script() {
    target_dir="${base}/target"
    mkdir --parents -- "${examples}" "${target_dir}"
    for name in "$@"; do
-      if [ -n "${name}" ]; then
+      if [[ "${name}" == dangling:* ]]; then
+         ln --symbolic -- "${base}/absent" "${target_dir}/${name#dangling:}"
+      elif [ -n "${name}" ]; then
          printf '%s\n' '## fixture profile' >"${examples}/${name}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
          printf '%s\n' '## fixture profile' >"${target_dir}/${name}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
       fi
@@ -251,6 +253,12 @@ check 'add: a wildcard match is still found' \
    'OK: Added' onion-grater-add onionshare '50_onionshare.yml'
 check 'remove: a present profile is still removed' \
    'OK: Removed' onion-grater-remove known 'known.yml'
+
+## onion-grater-add creates symlinks, and the package can drop the target.
+check 'remove: a dangling symlink is removed by exact name' \
+   'OK: Removed' onion-grater-remove 40_gone 'dangling:40_gone.yml'
+check 'remove: a dangling symlink is removed by short name' \
+   'OK: Removed' onion-grater-remove gone 'dangling:40_gone.yml'
 
 ## Path traversal. These run as root and build a filesystem path from the
 ## argument, so a '..' component or a separator must be refused outright.

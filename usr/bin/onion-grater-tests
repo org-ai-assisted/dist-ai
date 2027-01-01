@@ -31,7 +31,7 @@ rc=0
 ## style-ok: allow-python-interpreter -- run through PATH python3 for venv/user-site test deps
 python3 -- "${tests_dir}/onion_grater_profile_test.py" "$@" || rc=$?
 
-for lane in log_printable_test.py resolver_test.py; do
+for lane in log_printable_test.py resolver_test.py merger_test.py; do
    lane_rc=0
    "${tests_dir}/${lane}" || lane_rc=$?
    ## 77: no onion-grater to test. A failure of another lane outranks it.
