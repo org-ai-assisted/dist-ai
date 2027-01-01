@@ -134,7 +134,7 @@ class TestRemediationInstructions(SystemcheckTestBase):
     def test_persistent_fix_in_a_disposable(self) -> None:
         out = self._persistent(qubes_setup('disp1234', 'default-dvm', 'none'))
         self.assertNotIn('Template: <code>default-dvm</code>', out)
-        self.assertIn("the one that '<code>default-dvm</code>' is based on, or "
+        self.assertIn("Start Menu - the Template that '<code>default-dvm</code>' is based on, or "
                       "'<code>default-dvm</code>' itself if it is a StandaloneVM - Terminal", out)
         self.assertIn('sudo dpkg --configure -a', out)
         self.assertIn('shut down that VM and this disposable', out)
