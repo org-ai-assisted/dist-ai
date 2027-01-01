@@ -260,7 +260,7 @@ check 'remove: a dangling symlink is removed by exact name' \
 check 'remove: a dangling symlink is removed by short name' \
    'OK: Removed' onion-grater-remove gone 'dangling:40_gone.yml'
 check 'remove: a dangling exact name does not hide the numbered profile' \
-   '/40_known.yml' onion-grater-remove known 'dangling:known.yml' '40_known.yml'
+   "OK: Removed profile_file_target: '${work_dir}/case/target/40_known.yml'" onion-grater-remove known 'dangling:known.yml' '40_known.yml'
 
 ## Path traversal. These run as root and build a filesystem path from the
 ## argument, so a '..' component or a separator must be refused outright.

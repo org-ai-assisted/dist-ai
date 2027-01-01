@@ -99,6 +99,7 @@ class TestMerger(unittest.TestCase):
         """The message names the broken file."""
         for text in ("- [\n", "- *undefined\n"):
             with self.subTest(text=text):
+                self._write(self.merged, STALE)
                 self._write(self.profiles + "/40_broken.yml", text)
                 self._check_good_profile_merged("40_broken.yml")
 
