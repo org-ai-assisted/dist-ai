@@ -784,6 +784,14 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
                 'Dec 25 04:52:25 localhost sdwdate[1408]: * stderr: '
                 + ascii(stderr)), stderr)
 
+    def test_absent_vbox_shared_folder_is_ignored(self) -> None:
+        line = ("Jan 01 19:36:44 host kernel: vboxsf: SHFL_FN_MAP_FOLDER failed "
+                "for '{}': {}")
+        self.assertFalse(self._reported(line.format('shared', 'share not found')))
+        ## Another folder, or another reason, is a real failure.
+        self.assertTrue(self._reported(line.format('other', 'share not found')))
+        self.assertTrue(self._reported(line.format('shared', 'VERR_ACCESS_DENIED')))
+
 
 class TestKernelModuleRejectedCount(SystemcheckTestBase):
     """get_kernel_module_key_rejected_count counts both kernel wordings.
