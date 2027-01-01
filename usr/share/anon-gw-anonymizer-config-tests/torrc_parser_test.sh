@@ -10,9 +10,8 @@
 ## 1. unknown_option_specifier ran
 ##       grep -- PATTERN "${torrc_files[@]}"
 ##    and with an EMPTY array grep has no file operands, so it reads STDIN and
-##    anon-verify HANGS instead of printing its diagnosis. Reachable today:
-##    anon-verify's tor_start_command is empty, so parser() can run with two
-##    empty paths and discover no files. The hang IS the property, so stdin is
+##    anon-verify HANGS instead of printing its diagnosis. Reachable
+##    if parser() finds no file that it can read. The hang IS the property, so stdin is
 ##    left open on a pipe that never closes and the run is given a short
 ##    timeout: a version that reads stdin times out, one that does not returns.
 ##
