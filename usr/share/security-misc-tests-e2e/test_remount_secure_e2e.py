@@ -163,7 +163,9 @@ class RemountSecureE2E(unittest.TestCase):
             run('loginctl', 'terminate-user', user)
             run('systemctl', 'stop', 'user@%s.service' % uid,
                 'user-runtime-dir@%s.service' % uid)
-            result = run('su', '-l', user, '-c', script)
+            ## pam_systemd opens no session for a caller that is in one already.
+            result = run('systemd-run', '--quiet', '--pipe', '--wait', '--collect',
+                         'su', '-l', user, '-c', script)
             self.assertEqual(result.returncode, 0, result.stderr)
             seen = dict(line.rsplit(' ', 1) for line in result.stdout.splitlines())
             for directory in ('/tmp', '/dev/shm', '/var/tmp',  # nosec B108
