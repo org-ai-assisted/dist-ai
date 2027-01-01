@@ -26,6 +26,12 @@
 ## detached / dirty submodules are skipped. Freshness of the "published tip" is
 ## bounded by the last fetch -- a fetch refreshes it; the tool never reaches out.
 ##
+## UPSTREAM-ONLY submodules (no 'ai' branch, neither local nor published) follow
+## the pin that the superproject's published master records, which is upstream's own
+## choice. Nothing else advances them: the remaster keeps the gitlinks of 'ai', so
+## without this they stay at an old upstream release forever. Their checkout is
+## fast-forwarded to the new pin.
+##
 ## The bump is a parent commit of ONLY the gitlink paths. It sets the sanctioned
 ## commit-guard overrides for itself (GIT_BRANCH_GUARD_ALLOW + GIT_GITLINK_GUARD_ALLOW):
 ## the gitlink guard exists to catch ACCIDENTAL pointer bumps, and this is the
@@ -138,10 +144,46 @@ done < <( git -C "${top}" config --file "${top}/.gitmodules" \
 
 ## Classify each submodule. A submodule qualifies for a bump only if it is on
 ## 'ai', clean, strictly ahead of the pin, and its HEAD is exactly a published
-## ai tip.
+## ai tip. An upstream-only submodule is handled by classify_upstream_only.
 to_bump_paths=()
 to_bump_shas=()
 skipped_notes=()
+## The upstream-only subset of to_bump_*: their checkout has to follow.
+follow_paths=()
+follow_shas=()
+
+classify_upstream_only() {
+   local path sub pin_sha target_sha dirty
+   path="$1"
+   sub="${top}/${path}"
+
+   pin_sha="$( git -C "${top}" rev-parse --verify --quiet "HEAD:${path}" )" || return 0
+   target_sha="$( git -C "${top}" rev-parse --verify --quiet \
+      "refs/remotes/${AI_REMOTE}/master:${path}" )" || return 0
+   [ "${target_sha}" != "${pin_sha}" ] || return 0
+
+   if ! git -C "${sub}" cat-file -e "${target_sha}^{commit}" 2>/dev/null; then
+      skipped_notes+=( "${path} (upstream-only; master pins ${target_sha:0:12}, which is not fetched; fetch, then re-run)" )
+      return 0
+   fi
+   ## Only forward: master can be behind 'ai'.
+   git -C "${sub}" merge-base --is-ancestor "${pin_sha}" "${target_sha}" 2>/dev/null || return 0
+   ## Fetchable by CI, see AI_REMOTE.
+   if ! git -C "${sub}" merge-base --is-ancestor "${target_sha}" "refs/remotes/${AI_REMOTE}/master" 2>/dev/null; then
+      skipped_notes+=( "${path} (upstream-only; master pins ${target_sha:0:12}, which is not on ${AI_REMOTE}; publish or fetch, then re-run)" )
+      return 0
+   fi
+   dirty="$( git -C "${sub}" status --porcelain --untracked-files=no 2>&1 )" || dirty="unreadable"
+   if [ -n "${dirty}" ] || ! git -C "${sub}" merge-base --is-ancestor HEAD "${target_sha}" 2>/dev/null; then
+      skipped_notes+=( "${path} (upstream-only; local changes or commits block the move to ${target_sha:0:12})" )
+      return 0
+   fi
+
+   to_bump_paths+=( "${path}" )
+   to_bump_shas+=( "${target_sha}" )
+   follow_paths+=( "${path}" )
+   follow_shas+=( "${target_sha}" )
+}
 
 ## Sample the compare-and-swap anchor BEFORE classification, so a concurrent sibling commit that
 ## lands DURING the validation window (between reading a pin below and installing the bump) is
@@ -159,7 +201,13 @@ for path in "${sub_paths[@]}"; do
    ## On branch 'ai'? Compare the FULL ref, not '--short': 'symbolic-ref --short'
    ## disambiguates to 'heads/ai' when a tag named 'ai' also exists.
    ref="$( git -C "${sub}" symbolic-ref --quiet HEAD 2>/dev/null || true )"
-   [ "${ref}" = "refs/heads/${AI_BRANCH}" ] || continue
+   if [ "${ref}" != "refs/heads/${AI_BRANCH}" ]; then
+      if ! git -C "${sub}" show-ref --verify --quiet "refs/heads/${AI_BRANCH}" \
+         && ! git -C "${sub}" show-ref --verify --quiet "refs/remotes/${AI_REMOTE}/${AI_BRANCH}"; then
+         classify_upstream_only "${path}"
+      fi
+      continue
+   fi
 
    ## Inspectable: a FAILED 'git status' (corrupt index, unreadable submodule)
    ## means HEAD cannot be trusted -- skip rather than bump blind. Uncommitted
@@ -220,8 +268,7 @@ if [ "${check_only}" = "true" ]; then
    exit 3
 fi
 
-## Report ahead-but-not-at-a-published-tip submodules (WIP or stale local; not
-## an error).
+## Report the submodules that could not be bumped (WIP or stale local; not an error).
 for note in "${skipped_notes[@]}"; do
    printf '%s\n' "NOTE: ${note}" >&2
 done
@@ -293,6 +340,14 @@ done
 ## refs/heads/ai exists.
 [ -n "${old_tip}" ] \
    || { printf '%s\n' "${0##*/}: '${branch_ref}' not found; refusing to bump." >&2; exit 2; }
+
+## Before the commit: if a checkout cannot follow, no pin moves. A checkout that is
+## ahead of the pin after a later failure is corrected by a re-run.
+## verifySignatures off: a fast-forward to a commit already pinned on master.
+for i in "${!follow_paths[@]}"; do
+   git -C "${top}/${follow_paths[${i}]}" -c merge.verifySignatures=false \
+      merge --quiet --ff-only "${follow_shas[${i}]}"
+done
 
 ## shellcheck cannot see the trap invocation below.
 # shellcheck disable=SC2317
