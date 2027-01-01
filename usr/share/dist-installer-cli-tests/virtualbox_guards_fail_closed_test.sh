@@ -23,6 +23,19 @@ export LC_ALL=C
 
 tests_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
+work="$(mktemp --directory)"
+# shellcheck disable=SC2317  # reached only via the EXIT trap
+cleanup() {
+   safe-rm --recursive --force -- "${work}"
+}
+trap cleanup EXIT
+
+## A readable installer, so that the control file is the only thing missing. Never
+## executed: the guards stop before using it.
+mkdir --parents -- "${work}/usr/bin"
+touch -- "${work}/usr/bin/dist-installer-cli"
+export USABILITY_MISC_REPO="${work}"
+
 pass=0
 fail=0
 for guard in \

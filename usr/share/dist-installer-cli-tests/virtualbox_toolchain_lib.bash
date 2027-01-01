@@ -43,33 +43,40 @@ vbox_meta_control_path() {
 }
 
 ## Fetch the Oracle VirtualBox index for this release into the empty directory $2 and set
-## the global array vbox_apt_opts, which points apt-get / apt-cache at that index only. No
-## root; the apt sources and lists of the machine are neither read nor written. $1 is the
+## export APT_CONFIG, which points apt-get / apt-cache at that index only. No root; the apt
+## configuration, pins, sources and lists of the machine are not used. $1 is the
 ## probe printing the signing key the installer ships, so a key the installer could not use
 ## fails here too. Return 1 on any fetch or signature error.
 vbox_oracle_index_fetch() {
    local key_probe="$1" dir="$2" codename
    # shellcheck disable=SC1091  # os-release: a system file, not part of this tree
    codename="$(source /etc/os-release && printf '%s' "${VERSION_CODENAME}")" || return 1
-   mkdir --parents -- "${dir}/lists/partial" "${dir}/cache/archives/partial" "${dir}/sources.list.d" || return 1
+   mkdir --parents -- "${dir}/lists/partial" "${dir}/cache/archives/partial" "${dir}/empty" || return 1
    bash -- "${key_probe}" > "${dir}/oracle.asc" || return 1
    ## Oracle publishes amd64 only.
    printf '%s\n' \
       "deb [arch=amd64 signed-by=${dir}/oracle.asc] https://download.virtualbox.org/virtualbox/debian/ ${codename} contrib" \
       > "${dir}/sources.list" || return 1
-   vbox_apt_opts=(
-      "--option=Dir::Etc::sourcelist=${dir}/sources.list"
-      "--option=Dir::Etc::sourceparts=${dir}/sources.list.d"
-      "--option=Dir::State::lists=${dir}/lists"
-      "--option=Dir::State::status=/dev/null"
-      "--option=Dir::Cache=${dir}/cache"
-      "--option=APT::Architecture=amd64"
-   )
-   ## Error-Mode=any: by default apt-get exits 0 when an index could not be fetched.
-   apt-get "${vbox_apt_opts[@]}" \
-      --option=APT::Update::Error-Mode=any \
-      --option=Acquire::Retries=3 \
-      update >&2 || return 1
+   ## apt reads APT_CONFIG before the configuration of the machine, so only this file can
+   ## keep that from loading; command line options come too late. A Default-Release or pin
+   ## of the machine would hide the package, AllowInsecureRepositories accept a wrong key.
+   ## Error-Mode any: by default apt-get exits 0 when an index could not be fetched.
+   printf '%s\n' \
+      'Dir::Etc::main "/dev/null";' \
+      "Dir::Etc::parts \"${dir}/empty\";" \
+      'Dir::Etc::preferences "/dev/null";' \
+      "Dir::Etc::preferencesparts \"${dir}/empty\";" \
+      "Dir::Etc::sourcelist \"${dir}/sources.list\";" \
+      "Dir::Etc::sourceparts \"${dir}/empty\";" \
+      "Dir::State::lists \"${dir}/lists\";" \
+      'Dir::State::status "/dev/null";' \
+      "Dir::Cache \"${dir}/cache\";" \
+      'APT::Architecture "amd64";' \
+      'APT::Update::Error-Mode "any";' \
+      'Acquire::Retries "3";' \
+      > "${dir}/apt.conf" || return 1
+   export APT_CONFIG="${dir}/apt.conf"
+   apt-get update >&2 || return 1
 }
 
 ## Normalize a package-name list into a sorted space-delimited set. Folds any

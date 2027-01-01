@@ -21,6 +21,8 @@ set -o nounset
 set -o pipefail
 shopt -s inherit_errexit
 
+## An inherited value must not stand in for a key the installer no longer ships.
+unset oracle_pgp
 set_globals >/dev/null
 # shellcheck disable=SC2154  # oracle_pgp: assigned by the sourced set_globals
 printf '%s\n' "${oracle_pgp}"

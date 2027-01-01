@@ -64,12 +64,11 @@ trap cleanup EXIT
 
 STANDALONE="$(vbox_standalone_path)"
 export STANDALONE
-vbox_apt_opts=()
 if ! vbox_oracle_index_fetch "${script_dir}/oracle_pgp_probe.sh" "${work_dir}"; then
    result_fail "FAIL: could not fetch and verify the Oracle VirtualBox apt index with the key the installer ships"
 fi
 
-vbox_pkg="$(apt-cache "${vbox_apt_opts[@]}" search --names-only '^virtualbox-[0-9]+\.[0-9]+$' | cut -d' ' -f1 | sort --version-sort | tail -1)"
+vbox_pkg="$(apt-cache search --names-only '^virtualbox-[0-9]+\.[0-9]+$' | cut -d' ' -f1 | sort --version-sort | tail -1)"
 if [ -z "${vbox_pkg}" ]; then
    result_fail "FAIL: no virtualbox-N package in the Oracle apt index"
 fi
@@ -78,7 +77,7 @@ fi
 ## lines (as Oracle's control writes it) comes back multi-line. Flatten to one logical line
 ## with 'tr' -- a 'head -1' would silently drop every continuation and miss build deps.
 ## --no-all-versions yields a single stanza, so this is the one package's whole field.
-recommends="$(apt-cache "${vbox_apt_opts[@]}" show --no-all-versions "${vbox_pkg}" | grep-dctrl --show-field=Recommends --no-field-names '' | tr '\n' ' ' || true)"
+recommends="$(apt-cache show --no-all-versions "${vbox_pkg}" | grep-dctrl --show-field=Recommends --no-field-names '' | tr '\n' ' ' || true)"
 if [ -z "${recommends}" ]; then
    printf '%s\n' "FAIL: ${vbox_pkg} has no Recommends field (unexpected for an Oracle VirtualBox package)" >&2
    result_fail
