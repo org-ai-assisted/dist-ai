@@ -16,6 +16,7 @@ import contextlib
 import glob
 import io
 import os
+import socket
 import tempfile
 import types
 import unittest
@@ -108,6 +109,31 @@ class TestMerger(unittest.TestCase):
             self.merger.main()
         with open(self.merged, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), STALE)
+
+
+class TestService(unittest.TestCase):
+    """onion-grater loads its folder anew for each connection."""
+
+    def test_empty_profile(self) -> None:
+        """It must not break the connection or hide the other profiles."""
+        service = testlib.load_onion_grater()
+        texts = {"/etc/onion-grater.d/40_empty.yml": "## only a comment\n",
+                 "/etc/onion-grater.d/40_good.yml": GOOD}
+        service.__dict__.update({
+            "glob": types.SimpleNamespace(glob=lambda pattern: sorted(texts)),
+            "open": lambda path, mode: io.BytesIO(texts[path].encode()),
+        })
+        handler = service.FilteredControlPortProxyHandler.__new__(
+            service.FilteredControlPortProxyHandler)
+        handler.server = types.SimpleNamespace(server_address=("127.0.0.1", 0))
+        handler.request, client = socket.socketpair()
+        self.addCleanup(handler.request.close)
+        self.addCleanup(client.close)
+        with contextlib.redirect_stderr(io.StringIO()) as shown:
+            handler.setup()
+        self.addCleanup(handler.rfile.close)
+        self.assertEqual([entry["name"] for entry in handler.filters], ["40_good"])
+        self.assertIn("40_empty.yml", shown.getvalue())
 
 
 if __name__ == "__main__":
