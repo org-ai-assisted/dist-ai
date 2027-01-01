@@ -36,7 +36,7 @@ for variable in HELPER_SCRIPTS_REPO USABILITY_MISC_REPO ANON_GW_ANONYMIZER_CONFI
     missing=1
   fi
 done
-for tool in labwc openvt wlrctl wtype Xvfb xauth xhost xdotool yad pcmanfm-qt lxqt-sudo dbus-run-session sudoedit unshare; do
+for tool in labwc openvt wlrctl wtype Xvfb xauth xhost xdotool yad pcmanfm-qt lxqt-sudo dbus-run-session sudoedit unshare flock; do
   if ! type -P "${tool}" >/dev/null; then
     printf '%s\n' "FATAL: missing program: ${tool}" >&2
     missing=1

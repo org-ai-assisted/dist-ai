@@ -64,8 +64,10 @@ enter_namespace() {
   if [ "${1:-}" != '--in-namespace' ]; then
     local exit_code
     exit_code=0
-    unshare --mount --net --pid --fork --kill-child --mount-proc --propagation private -- \
-      bash -- "$0" --in-namespace || exit_code="$?"
+    ## The lock: VTs have no namespace, so two runs of the same test would share one.
+    flock --close -- "/run/lock/helper-scripts-tests-root-${0##*/}" \
+      unshare --mount --net --pid --fork --kill-child --mount-proc --propagation private -- \
+        bash -- "$0" --in-namespace || exit_code="$?"
     exit "${exit_code}"
   fi
 
