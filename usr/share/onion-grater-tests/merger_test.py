@@ -28,6 +28,11 @@ GOOD = "---\n- commands:\n    GETINFO:\n      - 'version'\n"
 STALE = "stale\n"
 
 
+def setUpModule() -> None:  # pylint: disable=invalid-name
+    """Without onion-grater, exit 77 here: setUp() would turn it into an error."""
+    testlib.load_merger()
+
+
 class TestMerger(unittest.TestCase):
     """Profiles the merger cannot use."""
 
@@ -51,7 +56,7 @@ class TestMerger(unittest.TestCase):
             "open": lambda path, mode: open(root + path, mode),
             "glob": types.SimpleNamespace(
                 glob=lambda pattern: [path.removeprefix(root)
-                                      for path in glob.glob(root + pattern)]),
+                                      for path in glob.glob(glob.escape(root) + pattern)]),
             "os": types.SimpleNamespace(
                 path=types.SimpleNamespace(
                     exists=lambda path: os.path.exists(root + path)),

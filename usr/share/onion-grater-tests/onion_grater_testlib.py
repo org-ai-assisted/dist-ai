@@ -32,16 +32,7 @@ def resolve_onion_grater():
 
 def load_onion_grater():
     """Import onion-grater, which has no .py suffix."""
-    path = resolve_onion_grater()[0]
-    if not os.path.isfile(path):
-        if os.environ.get("ONION_GRATER_REPO"):
-            sys.exit(f"FATAL: ONION_GRATER_REPO is set, but {path} is missing")
-        # Exit 77 -> "skipped" in the automake/TAP convention the runner uses.
-        print("SKIP: onion-grater module not found at " + path)
-        print("      set ONION_GRATER_REPO to an onion-grater checkout.")
-        ## style-ok: allow-skip: onion-grater is optional without ONION_GRATER_REPO
-        sys.exit(77)
-    return load_script("onion_grater", path)
+    return load_script("onion_grater", resolve_onion_grater()[0])
 
 
 def load_merger():
@@ -52,6 +43,14 @@ def load_merger():
 
 def load_script(name, path):
     """Import a Python script that has no .py suffix."""
+    if not os.path.isfile(path):
+        if os.environ.get("ONION_GRATER_REPO"):
+            sys.exit(f"FATAL: ONION_GRATER_REPO is set, but {path} is missing")
+        # Exit 77 -> "skipped" in the automake/TAP convention the runner uses.
+        print("SKIP: onion-grater module not found at " + path)
+        print("      set ONION_GRATER_REPO to an onion-grater checkout.")
+        ## style-ok: allow-skip: onion-grater is optional without ONION_GRATER_REPO
+        sys.exit(77)
     loader = importlib.machinery.SourceFileLoader(name, path)
     spec = importlib.util.spec_from_loader(loader.name, loader)
     assert spec is not None
