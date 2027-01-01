@@ -27,6 +27,11 @@ export LC_ALL=C
 tests_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")/../share/helper-scripts-tests-desktop"
 vm=''
 role=''
+if [ "$#" = 0 ]; then
+  printf '%s\n' "${0##*/}: SKIP: no --vm or --qubes: needs a real desktop" >&2
+  ## style-ok: allow-skip: opt-in -- needs a real desktop, which the sweep does not have
+  exit 77
+fi
 if [ "$*" = '--qubes' ]; then
   bash -- "${tests_dir}/gsudo_qubes_test.sh"
   exit 0
@@ -49,9 +54,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "${vm}" ]; then
-  printf '%s\n' "${0##*/}: SKIP: no --vm or --qubes: needs a real desktop" >&2
-  ## style-ok: allow-skip: opt-in -- needs a real desktop, which the sweep does not have
-  exit 77
+  printf '%s\n' "${0##*/}: ERROR: --vm NAME is required" >&2
+  exit 64
 fi
 case "${role}" in
   sysmaint|user) ;;
