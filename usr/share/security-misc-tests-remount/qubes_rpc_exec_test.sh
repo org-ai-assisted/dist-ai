@@ -125,6 +125,7 @@ run_rs() {
     remount_secure_initramfs_dir="${initramfs_dir}" \
     remount_secure_mounts_file="${mounts_file}" \
     remount_secure_qubes_marker="${mk}" \
+    remount_secure_system_mount_namespace=/proc/self/ns/mnt \
     bash -- "${rs_bin}" "$@" 2>&1
 }
 
@@ -134,19 +135,19 @@ qrpc_mount_lines() {
 }
 
 ## Qubes (marker present) + level 3: exec bind of /run/qubes-rpc.
-run_rs "${marker}" 3 >/dev/null
+run_rs "${marker}" --apply 3 >/dev/null
 lines="$(qrpc_mount_lines)"
 assert_contains 'qubes level 3 exec bind' "${lines}" \
   "--options exec,nosuid,nodev --rbind ${qrpc_dir} ${qrpc_dir}"
 assert_absent 'qubes level 3 must be exec (no noexec)' "${lines}" 'noexec'
 
 ## Non-Qubes (marker absent): no qrexec dir mount at all.
-run_rs '/nonexistent/qubes-marker' 3 >/dev/null
+run_rs '/nonexistent/qubes-marker' --apply 3 >/dev/null
 [ -z "$(qrpc_mount_lines)" ] \
   || fail "non-Qubes: qrexec dir mounted though there is no Qubes marker."
 
 ## Level 1 (no noexec /run): the exemption is not needed, so no mount.
-run_rs "${marker}" 1 >/dev/null
+run_rs "${marker}" --apply 1 >/dev/null
 [ -z "$(qrpc_mount_lines)" ] \
   || fail "level 1: qrexec dir mounted though /run is not noexec."
 

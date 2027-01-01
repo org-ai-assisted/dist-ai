@@ -120,6 +120,24 @@ class RemountCheckNoWriteTest(unittest.TestCase):
              "remount_secure_cmdline_file": "/dev/null"})
         self._assert_audit_ran_no_write("bare --check", out, rc)
 
+    def test_check_reads_the_mounts_of_the_system(self) -> None:
+        """In a mount namespace of its own, as 'sudo' has, the answer stays the same."""
+        def audit(*prefix: str) -> "list[str]":
+            result = subprocess.run(
+                [*prefix, "bash", "--", self.rs_bin, "--check", "3"],
+                capture_output=True, text=True, timeout=120, check=False)
+            lines = [line for line in result.stdout.splitlines() if "'/mnt'" in line]
+            self.assertTrue(lines, result.stdout + result.stderr)
+            return lines
+
+        system = audit()
+        ## One of the two differs from the system.
+        for options in ("nosuid,nodev,noexec", "suid,dev,exec"):
+            with self.subTest(options=options):
+                self.assertEqual(system, audit(
+                    "unshare", "--map-root-user", "--mount", "--", "bash", "-c",
+                    'mount -t tmpfs -o "$0" tmpfs /mnt && exec "$@"', options))
+
     def test_check_under_unwritable_runtime_dir(self) -> None:
         ## The audit contract is "runs while /run is read-only." Point the runtime
         ## dir under the real-root-owned /run, which the --map-root-user process

@@ -16,7 +16,7 @@ systemcheck's check_mount_options surfaces that verdict; this test exercises the
 authority (the audit itself).
 
 The REAL remount-secure script is driven with a fixture mount table
-(remount_secure_mounts_file, default /proc/mounts), so the audit is tested
+(remount_secure_mounts_file, default /proc/1/mounts), so the audit is tested
 hermetically: no root, no dependence on the host's real mounts.
 
 CANARY: a non-compliant option set MUST make --check go red (exit 1 plus a
@@ -33,7 +33,8 @@ DEVIATION line), and a compliant one MUST pass:
   /boot/efi). A folder that cannot be seen (non-root, inaccessible parent) is
   still a deviation.
 - PRESENT mount under an UNTRAVERSABLE parent -> still audited.
-- mount table unreadable -> fail CLOSED with a DEVIATION naming the file.
+- mount table unreadable -> fail CLOSED with an error naming the file, and no
+  DEVIATION: nothing is known about the mounts.
 
 NOT audited here: mount propagation. The rework removed remount-secure's
 propagation handling by design (so disabling directory polyinstantiation stays
@@ -348,9 +349,9 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
         missing = "/nonexistent-mount-table"
         result = self._run_with_mounts_file(missing)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertTrue(
-            any(missing in ln for ln in self._deviation_lines(result.stdout)),
-            result.stdout + result.stderr)
+        self.assertIn("ERROR: Cannot check", result.stderr)
+        self.assertIn(missing, result.stderr)
+        self.assertEqual(self._deviation_lines(result.stdout), [])
         self.assertNotIn("unbound variable", result.stderr)
 
     def test_present_untraversable_mount_is_audited_not_na(self) -> None:

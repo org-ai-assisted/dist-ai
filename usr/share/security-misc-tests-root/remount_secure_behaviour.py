@@ -86,7 +86,10 @@ def make_layout():
 
 def remount_secure(script, *argv):
     ## By descriptor, because the mounts made here can hide the checkout.
+    ## The mounts are made in a mount namespace of this test, which stands for the system.
     env = {**os.environ, 'remount_secure_qubes_marker': MARKER,
+           'remount_secure_mounts_file': '/proc/self/mounts',
+           'remount_secure_system_mount_namespace': '/proc/self/ns/mnt',
            'LIBMOUNT_FSTAB': FSTAB}
     env.pop('NEWROOT', None)
     return subprocess.run(['bash', '/proc/self/fd/%d' % script, *argv],
@@ -125,13 +128,13 @@ def check_upgrade(script):
         mounts = mounted_folders().count('/home')
         mount('-o', 'remount,bind,' + options, '--target', '/home')
         before = hardened('/home')
-        completed = remount_secure(script, '3')
+        completed = remount_secure(script, '--apply', '3')
         if completed.returncode != 0 or hardened('/home') != before:
             failures.append('/home with %s: a plain run exited %d, flags %d, then %d' % (
                 options, completed.returncode, before, hardened('/home')))
         if mounted_folders().count('/home') != mounts:
             failures.append('/home with %s: a plain run put a new mount on it' % options)
-    completed = remount_secure(script, '--force', '3')
+    completed = remount_secure(script, '--apply', '--force', '3')
     for folder in ('/home', '/rw/home'):
         if completed.returncode != 0 or hardened(folder) != (
                 os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC):
@@ -167,7 +170,7 @@ def main():
         failures.append('a bind mount on /usr/local is not recognized')
     subprocess.run(['umount', '/usr/local'], check=True)
 
-    applied = remount_secure(script, str(level))
+    applied = remount_secure(script, '--apply', str(level))
     if applied.returncode != 0:
         failures.append('remount-secure %d exited %d:\n%s%s' % (
             level, applied.returncode, applied.stdout, applied.stderr))
@@ -181,7 +184,7 @@ def main():
     if checked.returncode != 0:
         failures.append('--check exited %d:\n%s' % (checked.returncode, checked.stdout))
     before = len(mounted_folders())
-    for argv in ((str(level),), ('--force', str(level))):
+    for argv in (('--apply', str(level)), ('--apply', '--force', str(level))):
         again = remount_secure(script, *argv)
         if again.returncode != 0:
             failures.append('running again with %s exited %d:\n%s%s' % (
@@ -195,7 +198,8 @@ def main():
         relaxed = [folder for folder in ('/home', '/rw/home') if folder in mounted_folders()]
         for folder in relaxed:
             mount('-o', 'remount,bind,exec', '--target', folder)
-        for argv, noexec in (((str(level),), False), (('--force', str(level)), True)):
+        for argv, noexec in ((('--apply', str(level)), False),
+                             (('--apply', '--force', str(level)), True)):
             again = remount_secure(script, *argv)
             if again.returncode != 0:
                 failures.append('%s with relaxed folders exited %d:\n%s%s' % (
@@ -225,7 +229,7 @@ def main():
             continue
         ## A hardened mount elsewhere that only names this folder as its source.
         mount('-t', 'tmpfs', '-o', 'nosuid,nodev,noexec', folder, CONTROL)
-        repaired = remount_secure(script, '--force', str(level))
+        repaired = remount_secure(script, '--apply', '--force', str(level))
         subprocess.run(['umount', CONTROL], check=True)
         if repaired.returncode != 0:
             failures.append('--force exited %d for %s mounted with %s:\n%s%s' % (

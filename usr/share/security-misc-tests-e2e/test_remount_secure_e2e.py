@@ -14,6 +14,9 @@ Flags come from statvfs, so they are the kernel's answer for the path, and a pro
 really started in every directory that can hold one. The policy and the tests of what an
 account can really do are shared with security-misc-tests-root: mount_behaviour.py.
 
+Start it directly, not with pytest: it moves to the mount namespace of the system, because
+'sudo' has its own.
+
 DESTRUCTIVE + root-only: creates and removes throwaway accounts, loosens a mount."""
 
 import os
@@ -81,6 +84,9 @@ class RemountSecureE2E(unittest.TestCase):
         if shutil.which('remount-secure') is None:
             ## style-ok: allow-skip: security-misc not installed
             raise unittest.SkipTest('remount-secure not installed')
+        if not os.path.samefile('/proc/self/ns/mnt', '/proc/1/ns/mnt'):
+            raise RuntimeError('not in the mount namespace of the system; '
+                               'start this file directly')
         level = run('remount-secure', '--print-effective-level')
         level.check_returncode()
         cls.level = int(level.stdout)
@@ -165,7 +171,7 @@ class RemountSecureE2E(unittest.TestCase):
 
     def test_6_running_again_changes_nothing(self):
         before = mount_count()
-        result = run('remount-secure')
+        result = run('remount-secure', '--apply')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(mount_count(), before)
 
@@ -181,9 +187,18 @@ class RemountSecureE2E(unittest.TestCase):
             self.assertNotEqual(loose.returncode, 0)
             self.assertIn("DEVIATION: '%s' missing 'nosuid" % LOOSENED, loose.stdout)
         finally:
-            restored = run('remount-secure', '--force')
+            restored = run('remount-secure', '--apply', '--force')
         self.assertEqual(restored.returncode, 0, restored.stdout)
         self.assertEqual(run('remount-secure', '--check').returncode, 0)
+
+    def test_9_apply_from_sudo_is_refused(self):
+        """pam_namespace gives sudo its own mounts. The markers would be shared."""
+        before = sorted(os.listdir('/run/remount-secure')) if self.level else []
+        private = run('unshare', '--mount', 'remount-secure', '--apply', '--force')
+        self.assertEqual(private.returncode, 1, private.stdout + private.stderr)
+        self.assertIn('systemctl enable --now remount-secure.service', private.stderr)
+        if self.level:
+            self.assertEqual(sorted(os.listdir('/run/remount-secure')), before)
 
     def test_8_what_an_account_can_really_do(self):
         """In a login session, in every folder that the account can write to."""
@@ -217,4 +232,7 @@ class RemountSecureE2E(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    if os.geteuid() == 0 and not os.path.samefile('/proc/self/ns/mnt', '/proc/1/ns/mnt'):
+        os.execvp('nsenter', ['nsenter', '--target', '1', '--mount', '--', sys.executable,
+                              '-Bsu', os.path.abspath(__file__), *sys.argv[1:]])
     unittest.main()

@@ -49,6 +49,11 @@ from systemcheck_testlib import (
 
 ## Any in-process remount-secure call reads a falsified view (see above).
 _NO_DIRECT_CALL_STUB = (
+    "systemctl() {\n"
+    "   [ \"$*\" = 'is-enabled remount-secure.service' ] || return 2\n"
+    "   printf '%s\\n' \"${STUB_SERVICE:-enabled}\"\n"
+    "   [ \"${STUB_SERVICE:-enabled}\" = 'enabled' ]\n"
+    "}\n"
     "remount-secure() {\n"
     "   printf '%s\\n' \"STUB-ERROR: direct remount-secure call: $*\" >&2\n"
     "   return 2\n"
@@ -130,6 +135,28 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         self.assertEqual(r.exit_code, '1')
         self.assertIn('/boot', r.joined())
         self.assertIn('Not hardened', r.joined())
+
+    def _disabled_service(self, verbose: int):
+        r = run_check_scenario(
+            self.check(self.FILE), 'check_mount_options',
+            env_setup=('verbose=%d\nSTUB_LEVEL=3\nSTUB_SERVICE=disabled\n'
+                       'booted_in_sysmaint_session=true' % verbose),
+            stubs=DEVIATION_STUB)
+        self.assertTrue(r.has_severity('warning'))
+        self.assertEqual(r.exit_code, '1')
+        self.assertIn('Not enabled', r.joined())
+        self.assertIn('sudo systemctl enable --now remount-secure.service', r.joined())
+        return r.joined()
+
+    def test_disabled_service_names_the_fix_instead_of_the_list(self) -> None:
+        for verbose in (0, 1):
+            with self.subTest(verbose=verbose):
+                shown = self._disabled_service(verbose)
+                self.assertNotIn('DEVIATION', shown)
+                self.assertIn('systemcheck --verbose --verbose', shown)
+
+    def test_disabled_service_lists_all_when_very_verbose(self) -> None:
+        self.assertIn("DEVIATION: '/boot'", self._disabled_service(2))
 
     def test_failed_audit_reports_indeterminate(self) -> None:
         ## A nonzero exit with no DEVIATION lines is a failed audit, reported
@@ -256,14 +283,10 @@ class RemountSecureActions(unittest.TestCase):
         self.assertEqual(self._command('remount-secure-level'),
                          'Command=/usr/bin/remount-secure --print-effective-level')
 
-    def test_audits_mount_table_of_pid_1(self) -> None:
-        ## privleapd's PAM session for root runs 'pam_namespace.so unmnt_only',
-        ## which unmounts /tmp and /dev/shm in the action's own mount namespace.
-        ## Auditing that namespace reports both as unhardened on a hardened system.
-        self.assertEqual(
-            self._command('remount-secure-check'),
-            "Command=env remount_secure_mounts_file='/proc/1/mounts' "
-            "/usr/bin/remount-secure --check")
+    def test_audit_action(self) -> None:
+        ## '--check' reads the mount table of PID 1 by itself.
+        self.assertEqual(self._command('remount-secure-check'),
+                         'Command=/usr/bin/remount-secure --check')
 
 
 if __name__ == '__main__':

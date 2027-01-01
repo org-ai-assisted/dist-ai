@@ -131,7 +131,8 @@ run_remount_secure() {
     remount_secure_runtime_dir="${run_dir}" \
     remount_secure_cmdline_file=/dev/null \
     remount_secure_qubes_marker="${rs_bin}" \
-    bash -- "${rs_bin}" 2>&1
+    remount_secure_system_mount_namespace=/proc/self/ns/mnt \
+    bash -- "${rs_bin}" --apply 2>&1
 }
 
 output="$(run_remount_secure)" || fail "remount-secure exited non-zero with a drop-in override."

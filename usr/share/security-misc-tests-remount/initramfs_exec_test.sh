@@ -124,6 +124,7 @@ run_rs() {
     remount_secure_initramfs_dir="${initramfs_dir}" \
     remount_secure_mounts_file="${mounts_file}" \
     remount_secure_qubes_marker=/nonexistent \
+    remount_secure_system_mount_namespace=/proc/self/ns/mnt \
     bash -- "${rs_bin}" "$@" 2>&1
 }
 
@@ -134,7 +135,7 @@ initramfs_mount_lines() {
 
 ## Level 3 (noexec /run): exec bind of /run/initramfs -- NOT a fresh tmpfs, which would
 ## hide the boot-placed .need_shutdown marker and skip the exitrd restore (ram-wipe).
-run_rs 3 >/dev/null
+run_rs --apply 3 >/dev/null
 lines="$(initramfs_mount_lines)"
 assert_contains 'level 3 initramfs exec bind' "${lines}" \
   "--options exec,nosuid,nodev --rbind ${initramfs_dir} ${initramfs_dir}"
@@ -142,7 +143,7 @@ assert_absent 'level 3 initramfs must NOT be a fresh tmpfs' "${lines}" '--types 
 assert_absent 'level 3 initramfs must be exec (no noexec)' "${lines}" 'noexec'
 
 ## Level 1 (no noexec /run): the exemption is not needed, so no such mount.
-run_rs 1 >/dev/null
+run_rs --apply 1 >/dev/null
 [ -z "$(initramfs_mount_lines)" ] \
   || fail "level 1: initramfs exec mount made though /run is not noexec."
 
@@ -157,7 +158,8 @@ PATH="${stub_dir}:${PATH}" HELPER_SCRIPTS_PATH=/nonexistent \
   remount_secure_runtime_dir="${runtime_dir}" \
   remount_secure_initramfs_dir="${initramfs_dir}" \
   remount_secure_qubes_marker=/nonexistent \
-  bash -- "${rs_bin}" 3 >/dev/null 2>&1
+  remount_secure_system_mount_namespace=/proc/self/ns/mnt \
+  bash -- "${rs_bin}" --apply 3 >/dev/null 2>&1
 [ -z "$(initramfs_mount_lines)" ] \
   || fail "idempotent: status file present but initramfs mount made again."
 
@@ -171,7 +173,8 @@ PATH="${stub_dir}:${PATH}" HELPER_SCRIPTS_PATH=/nonexistent \
   remount_secure_runtime_dir="${runtime_dir}" \
   remount_secure_initramfs_dir="${initramfs_dir}" \
   remount_secure_qubes_marker=/nonexistent \
-  bash -- "${rs_bin}" --force 3 >/dev/null 2>&1
+  remount_secure_system_mount_namespace=/proc/self/ns/mnt \
+  bash -- "${rs_bin}" --apply --force 3 >/dev/null 2>&1
 [ -n "$(initramfs_mount_lines)" ] \
   || fail "--force: status file present but initramfs mount NOT re-applied."
 
