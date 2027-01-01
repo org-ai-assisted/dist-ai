@@ -38,6 +38,7 @@ session="user"
 login_user=""
 serial_log=""
 backend="auto"
+isolated_nics=""
 while [ "$#" -gt 0 ]; do
    case "$1" in
       --image)
@@ -73,6 +74,12 @@ while [ "$#" -gt 0 ]; do
       --target)
          [ "$#" -ge 2 ] || { printf '%s\n' "${BASH_SOURCE[0]}: --target requires a value" >&2 ; exit 2 ; }
          backend="$2"
+         shift 2
+         ;;
+      --isolated-nics)
+         ## Validated by dm-smbios-reader-image-test.
+         [ "$#" -ge 2 ] || { printf '%s\n' "${BASH_SOURCE[0]}: --isolated-nics requires a value" >&2 ; exit 2 ; }
+         isolated_nics="$2"
          shift 2
          ;;
       *)
@@ -232,6 +239,7 @@ test_args+=(
 )
 [ -n "${firmware}" ]   && test_args+=(--firmware "${firmware}")
 [ -n "${serial_log}" ] && test_args+=(--serial-log "${serial_log}")
+[ -n "${isolated_nics}" ] && test_args+=(--isolated-nics "${isolated_nics}")
 
 printf '%s\n' "${BASH_SOURCE[0]}: boot-testing ${image} (arch=${arch} firmware=${firmware:-default} session=${session})"
 ## Run dm-smbios-reader-boot-tests and forward its exit code; avoid 'exec' so any future

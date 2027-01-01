@@ -25,6 +25,7 @@ import shlex
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 import types
@@ -1395,9 +1396,20 @@ def test_amd_v_lock_serialises_boot_test_runs(monkeypatch, tmp_path):
 def _vbox_args(**over):
     base = dict(dm_smbios_reader_qemu="dm-smbios-reader-qemu", arch="amd64",
                 session="user", smbios_append="", disk="/d.vdi", iso=None,
-                firmware="efi", timeout=30, serial_log="")
+                firmware="efi", timeout=30, serial_log="", isolated_nics=2)
     base.update(over)
     return types.SimpleNamespace(**base)
+
+
+def test_isolated_nics_refused_for_kvm(monkeypatch, capsys):
+    """qemu has no such adapters: refuse instead of booting without them."""
+    m = _load_dm_image_test()
+    monkeypatch.setattr(sys, "argv", ["dm-smbios-reader-image-test", "--target", "kvm",
+                                      "--disk", "/d.vdi", "--isolated-nics", "2"])
+    with pytest.raises(SystemExit) as exc:
+        m.main()
+    assert exc.value.code == SETUP_RC
+    assert "--isolated-nics needs --target virtualbox" in capsys.readouterr().err
 
 
 def test_start_vbox_backend_emit_cmdline_failure_is_setup(monkeypatch):
@@ -1439,6 +1451,8 @@ def test_start_vbox_backend_propagates_serial_up_rc_and_tears_down(monkeypatch,
         m.start_vbox_backend(args, lambda _: None)
     ## serial-up's rc is already our contract (5 FAIL) -- propagated verbatim.
     assert exc.value.code == m.FAIL
+    up = next(c for c in calls if "serial-up" in c)
+    assert up[up.index("--isolated-nics") + 1] == "2"
     ## the half-built VM was torn down (serial-down ran), and told which disk to release.
     down = [c for c in calls if "serial-down" in c]
     assert down and down[0][-2:] == ["--disk", "/d.vmdk"], calls

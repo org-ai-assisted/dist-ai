@@ -69,6 +69,9 @@ is booted and how the serial console is reached.
   `--target auto` picks virtualbox when VBoxManage is present AND `/dev/kvm` is absent AND
   the CPU is AMD, else kvm. VBoxManage is a HARD dependency of the virtualbox lane -- its
   absence is a loud SETUP error, never a skip.
+- **Whonix images** need their network interfaces, else `systemcheck` fails:
+  `--isolated-nics 2` for a Whonix-Gateway, `1` for a Whonix-Workstation (vbox only).
+  The adapters have a link but reach nothing.
 - **DMI vendor must be QEMU.** The in-image GRUB reader fires only when SMBIOS Type-1
   Manufacturer reads `QEMU`, so the vbox backend sets DMI vendor=QEMU; under VBox DMI
   the serial carries SINGLE commas (qemu's `-smbios` doubles them, VBox takes the

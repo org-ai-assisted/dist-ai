@@ -128,11 +128,15 @@ def vbox_default_vcpus():
 def build_modifyvm_argv(vmname, *, memory=None, firmware=None, nic=None,
                         intnet=None, graphicscontroller=None, vram=None,
                         mouse=None, usb=None, chipset=None, hpet=None,
-                        cpuidset=None, cpus=None, vboxmanage=VBOXMANAGE):
+                        cpuidset=None, cpus=None, isolated_nics=0,
+                        vboxmanage=VBOXMANAGE):
     """Set memory, firmware/SecureBoot, networking, graphics and pointer on a VM.
 
     intnet wins over nic: a per-Linux-user-unique internal network name is how
     the Whonix pair (GW+WS) is isolated without a host-global collision.
+
+    isolated_nics=N adds N adapters, each alone on an internal network named after
+    the VM: the guest has eth0, eth1, ... with a link, but reaches nothing.
 
     graphicscontroller/vram matter for a GUI guest read headlessly: the stock
     controller + tiny default VRAM starve a desktop session, so it renders only
@@ -181,6 +185,9 @@ def build_modifyvm_argv(vmname, *, memory=None, firmware=None, nic=None,
         argv += ['--nic1', 'intnet', '--intnet1', intnet]
     elif nic is not None:
         argv += ['--nic1', nic]
+    for num in range(1, isolated_nics + 1):
+        argv += ['--nic%d' % num, 'intnet',
+                 '--intnet%d' % num, '%s-%d' % (vmname, num)]
     return argv
 
 
@@ -427,10 +434,12 @@ def disk_conversion(disk, vmname, vboxmanage=VBOXMANAGE):
 
 def build_serial_vm_plan(vmname, *, iso=None, disk=None, firmware='efi',
                          memory=3072, uart_socket, dmi_vendor, dmi_serial,
+                         isolated_nics=0,
                          ostype='Debian_64', vboxmanage=VBOXMANAGE):
     """Ordered VBoxManage argv to build a fresh VM that boots media over a SERIAL
     console for the dm-smbios-reader-image-test battery -- headless + no network,
-    like the qemu backend's serial leg (GUI/graphics/NIC are deliberately omitted).
+    like the qemu backend's serial leg. isolated_nics: see build_modifyvm_argv.
+    Graphics as in the images of derivative-maker, else VBoxClient and the desktop log errors.
 
     Exactly one of iso/disk: an ISO boots live off a dvddrive; a disk image boots
     through firmware off a SATA hdd attached --mtype immutable (non-destructive,
@@ -448,7 +457,8 @@ def build_serial_vm_plan(vmname, *, iso=None, disk=None, firmware='efi',
     plan = [
         build_createvm_argv(vmname, ostype, vboxmanage=vboxmanage),
         build_modifyvm_argv(vmname, memory=memory, firmware=firmware,
-                            vboxmanage=vboxmanage),
+                            graphicscontroller='vmsvga', vram=128,
+                            isolated_nics=isolated_nics, vboxmanage=vboxmanage),
     ]
     if firmware == 'efi-secureboot':
         plan += build_secureboot_plan(vmname, vboxmanage=vboxmanage)
@@ -1224,7 +1234,8 @@ def run_serial_up(args):
     plan = build_serial_vm_plan(
         args.vm, iso=args.iso, disk=attach_disk, firmware=args.firmware,
         memory=args.memory, uart_socket=args.uart_socket,
-        dmi_vendor=args.dmi_vendor, dmi_serial=args.smbios_serial)
+        dmi_vendor=args.dmi_vendor, dmi_serial=args.smbios_serial,
+        isolated_nics=args.isolated_nics)
     if args.emit_argv:
         ## the raw/qcow2 -> VDI conversion is a serial-up-time pre-step, not a pure
         ## VBoxManage plan step; show it first so the emitted sequence is complete.
@@ -1458,6 +1469,9 @@ def _build_parser():
                                 'reader fires (default QEMU)')
     serial_up.add_argument('--firmware', choices=sorted(_FIRMWARE), default='efi')
     serial_up.add_argument('--memory', type=int, default=3072)
+    serial_up.add_argument('--isolated-nics', dest='isolated_nics', type=int,
+                           choices=range(0, 9), default=0,
+                           help='network adapters without a connection (default 0)')
     serial_up.add_argument('--emit-argv', dest='emit_argv', action='store_true',
                            help='print the VBoxManage build sequence, do not run it')
 

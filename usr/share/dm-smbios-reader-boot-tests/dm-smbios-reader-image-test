@@ -271,6 +271,12 @@ def parse_args():
              " requires VBoxManage)",
     )
     parser.add_argument(
+        "--isolated-nics", type=int, choices=range(0, 9), default=0,
+        help="network adapters without a connection, VirtualBox only (default: 0)."
+             " A Whonix-Gateway needs 2, a Whonix-Workstation 1: their services"
+             " use the addresses of these interfaces",
+    )
+    parser.add_argument(
         "--resolve-target", dest="resolve_target", action="store_true",
         help="print the target --target/auto resolves to (kvm|virtualbox) and exit;"
              " the single source the front-ends query to gate on the right tool",
@@ -1101,6 +1107,7 @@ def start_vbox_backend(args, log):
           ## so it is always set here -- no second default that could disagree with
           ## the sentinel.
           "--firmware", args.firmware]
+    up += ["--isolated-nics", str(args.isolated_nics)]
     up += (["--disk", args.disk] if args.disk else ["--iso", args.iso])
     try:
         rc = subprocess.run(up).returncode
@@ -1199,6 +1206,8 @@ def main():
         die_setup("python3-pexpect is required (apt-get install python3-pexpect)")
 
     backend = resolve_backend(args, log)
+    if args.isolated_nics and backend != "vbox":
+        die_setup("--isolated-nics needs --target virtualbox")
 
     ## Resolve the EFFECTIVE firmware ONCE (before the boot AND build_check_plan's
     ## firmware sentinel read it), closing the silent-green where an omitted --firmware

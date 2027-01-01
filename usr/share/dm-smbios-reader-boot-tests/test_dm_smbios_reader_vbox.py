@@ -904,6 +904,21 @@ def test_serial_vm_plan_disk_is_immutable_hdd_no_createmedium():
     assert not any('createmedium' in f for f in flat)
     ## plain efi -> no SecureBoot enrollment.
     assert not any('modifynvram' in f for f in flat)
+    ## no network adapter unless asked for.
+    assert not any('--nic' in f for f in flat)
+
+
+def test_serial_vm_plan_isolated_nics_have_no_connection():
+    """A Whonix-Gateway needs eth0 and eth1, else its services fail; each adapter
+    is alone on its own internal network, so the VM still reaches nothing."""
+    plan = M.build_serial_vm_plan(
+        'gw', disk='/d.vdi', firmware='bios', uart_socket='/s.sock',
+        dmi_vendor='QEMU', dmi_serial='dm-cmdline=x', isolated_nics=2)
+    flat = [' '.join(a) for a in plan]
+    mv = next(f for f in flat if f.startswith('VBoxManage modifyvm gw'))
+    assert '--nic1 intnet --intnet1 gw-1 --nic2 intnet --intnet2 gw-2' in mv
+    assert '--nic3' not in mv
+    assert '--graphicscontroller vmsvga --vram 128' in mv
 
 
 def test_serial_vm_plan_iso_is_dvddrive():
@@ -1056,7 +1071,7 @@ def test_serial_up_without_vboxmanage_returns_setup(monkeypatch):
     args = types.SimpleNamespace(
         vm='kick', iso=None, disk='/d.vdi', firmware='efi', memory=3072,
         uart_socket='/s.sock', smbios_serial='dm-cmdline=x', dmi_vendor='QEMU',
-        emit_argv=False)
+        emit_argv=False, isolated_nics=0)
     assert M.run_serial_up(args) == SETUP_RC
 
 
@@ -1172,7 +1187,7 @@ def test_serial_up_tears_down_half_built_vm_on_build_failure(monkeypatch):
     args = types.SimpleNamespace(
         vm='kick', iso=None, disk='/d.raw', firmware='efi', memory=3072,
         uart_socket='/s.sock', smbios_serial='dm-cmdline=x', dmi_vendor='QEMU',
-        emit_argv=False)
+        emit_argv=False, isolated_nics=0)
     assert M.run_serial_up(args) == M.SETUP_RC
     assert any('unregistervm' in a for a in ran), ran  # teardown unregistered it
 
