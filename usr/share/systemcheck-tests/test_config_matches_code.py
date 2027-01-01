@@ -194,12 +194,15 @@ class TestAutostartUnit(ConfigTestBase):
         """A systemcheck that the user started first holds the lock. It would
         report the autostart unit as failed."""
         lockfile = os.path.join(os.path.dirname(has_bsh()), 'lockfile.sh')
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('LOCK_NAME', 'FLOCKER')}
         with tempfile.TemporaryDirectory() as runtime_dir:
+            env['XDG_RUNTIME_DIR'] = runtime_dir
             busy = subprocess.run(
                 [lockfile, 'key', '--',
                  ## FLOCKER marks a process that holds the lock itself.
                  'env', '--unset=FLOCKER', lockfile, 'key', '--', 'true'],
-                env={**os.environ, 'XDG_RUNTIME_DIR': runtime_dir},
+                env=env,
                 capture_output=True, text=True, timeout=60, check=False)
         self.assertIn('another instance is already running', busy.stderr)
         unit = self.repo_file(

@@ -2416,10 +2416,16 @@ if [ -n "${helper_scripts_root}" ] && [ ! -d "${helper_scripts_root}" ]; then
    exit 2
 fi
 
+if [ -n "${genmkfile_root}" ] && [ ! -d "${genmkfile_root}" ]; then
+   printf '%s\n' "dist-ai-tests-all: --genmkfile-root not a directory: ${genmkfile_root}" >&2
+   exit 2
+fi
+
 ## Suites change the directory: a relative path would name nothing there. Symlinks stay, since
 ## pkg_dir() looks for a sibling of component_root.
 absolute_dir() {
-   realpath --no-symlinks --canonicalize-existing -- "$1"
+   CDPATH='' cd -- "$1"
+   pwd
 }
 [ -z "${repo_root}" ] || repo_root="$( absolute_dir "${repo_root}" )"
 [ -z "${component_root}" ] || component_root="$( absolute_dir "${component_root}" )"

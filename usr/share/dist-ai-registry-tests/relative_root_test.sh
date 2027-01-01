@@ -29,23 +29,29 @@ cleanup() {
 trap cleanup EXIT
 mkdir -- "${work_dir}/tree"
 ln --symbolic -- tree "${work_dir}/link"
-cd -- "${work_dir}"
 
 pass=0
 fail=0
-for root in tree link; do
+## $1: directory to start in, $2: --repo-root, $3: wanted path
+check_root() {
+  local output
+  cd -- "$1"
   ## The only suite is skipped by request: nothing runs, which is a failure exit.
   output="$(DIST_AI_IN_SANDBOX=1 "${runner}" --core --component desktop-config-dist \
-    --repo-root "${root}" --skip desktop-config-dist-tests 2>&1)" || true
+    --repo-root "$2" --skip desktop-config-dist-tests 2>&1)" || true
   if grep --quiet --fixed-strings --line-regexp \
-    -- "== repo-root: ${work_dir}/${root} ==" <<< "${output}"; then
-    printf '%s\n' "PASS: relative --repo-root ${root}"
+    -- "== repo-root: $3 ==" <<< "${output}"; then
+    printf '%s\n' "PASS: --repo-root $2 in $1"
     pass=$((pass + 1))
   else
-    printf '%s\n' "FAIL: relative --repo-root ${root}: ${output}"
+    printf '%s\n' "FAIL: --repo-root $2 in $1: ${output}"
     fail=$((fail + 1))
   fi
-done
+}
+
+check_root "${work_dir}" tree "${work_dir}/tree"
+check_root "${work_dir}" link "${work_dir}/link"
+check_root "${work_dir}/link" . "${work_dir}/link"
 
 printf '%s\n' "relative_root_test: ${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" = 0 ]
