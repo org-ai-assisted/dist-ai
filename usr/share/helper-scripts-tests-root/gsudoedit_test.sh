@@ -57,9 +57,15 @@ check_eq "$(exit_code_of as_user env --chdir=/etc/gsudoedit-test gsudoedit '-das
 check_eq "$(tail --quiet --lines=1 -- '/etc/gsudoedit-test/-dash' '/etc/gsudoedit-test/with space')" \
   $'edited\nedited' 'two files, leading dash and space: the changes are saved'
 
-sudo_rule 'NOPASSWD: /usr/bin/true'
-check 'sudo refuses: exit code is not 0' test \
-  "$(exit_code_of as_user timeout 10 gsudoedit /etc/gsudoedit-test/plain)" -ne 0
+## sudo asks for the password before it refuses.
+sudo_rule '/usr/bin/true'
+as_user timeout 20 gsudoedit /etc/gsudoedit-test/plain > /run/test/out 2>&1 < /dev/null &
+edit_pid="$!"
+answer_prompt "${test_password}" Return || fail 'sudo refuses: the prompt opens'
+exit_code=0
+wait "${edit_pid}" || exit_code="$?"
+check 'sudo refuses: exit code is not 0' ended_with_error "${exit_code}"
+check 'sudo refuses: message' grep --quiet 'not allowed to execute' /run/test/out
 check_eq "$(grep --count edited /etc/gsudoedit-test/plain)" '1' 'sudo refuses: the file is unchanged'
 
 finish

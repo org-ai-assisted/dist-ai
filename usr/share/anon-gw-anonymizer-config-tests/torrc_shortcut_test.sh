@@ -55,6 +55,7 @@ check_eq "$(cat -- "${CALL_LOG}")" '<gsudoedit></usr/local/etc/torrc.d/50_user.c
 for name in bash cat id; do
   ln --symbolic -- "$(type -P "${name}")" "${work_dir}/no-sudo/${name}"
 done
+ln --symbolic -- "${work_dir}/bin/gsudoedit" "${work_dir}/no-sudo/gsudoedit"
 true > "${CALL_LOG}"
 exit_code=0
 output="$(PATH="${work_dir}/no-sudo" "$(type -P bash)" "${subject}" 2>/dev/null)" || exit_code="$?"

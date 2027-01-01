@@ -66,7 +66,7 @@ check_eq "$(exit_code_of as_user timeout 10 gsudo-wl true)" '0' 'the background 
 pkill --exact sleep || true
 
 check_eq "$(exit_code_of as_user bash -x /usr/bin/gsudo-wl true)" '0' 'xtrace: exit code'
-check 'xtrace: covers the part that runs as root' grep --quiet -- '^+* *mount --bind' /run/test/out
+check 'xtrace: covers the part that runs as root' grep --quiet -- '^+\+ *mount --bind' /run/test/out
 
 check_eq "$(exit_code_of as_user gsudo-wl)" '2' 'no arguments: exit code'
 check 'no arguments: message' grep --quiet 'No command specified' /run/test/out

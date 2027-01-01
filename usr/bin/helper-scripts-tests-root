@@ -31,7 +31,7 @@ fi
 
 missing=0
 for variable in HELPER_SCRIPTS_REPO USABILITY_MISC_REPO ANON_GW_ANONYMIZER_CONFIG_REPO; do
-  if [ ! -d "${!variable:-}/usr" ]; then
+  if [ -z "${!variable:-}" ] || [ ! -d "${!variable}/usr" ]; then
     printf '%s\n' "FATAL: ${variable} is not a checkout: '${!variable:-}'" >&2
     missing=1
   fi

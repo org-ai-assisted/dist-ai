@@ -46,14 +46,14 @@ ask "${non_ascii}" Return "${askpass}"
 check_eq "$(cat /run/test/stdout)" "${non_ascii}" 'non-ASCII password: on standard output'
 
 ask 'not sent' Escape "${askpass}"
-check 'cancel: exit code is not 0' test "${exit_code}" -ne 0
+check 'cancel: exit code is not 0' ended_with_error "${exit_code}"
 check_eq "$(cat /run/test/stdout)" '' 'cancel: nothing on standard output'
 
 ## The program writes to a file: PAM modules print to standard output too.
 program=( gsudo-wl sh -c 'id --user > /run/test/program-uid' )
 sudo_rule 'ALL'
 ask '' Escape "${program[@]}"
-check 'sudo, cancel: exit code is not 0' test "${exit_code}" -ne 0
+check 'sudo, cancel: exit code is not 0' ended_with_error "${exit_code}"
 check 'sudo, cancel: the program does not run' test ! -e /run/test/program-uid
 
 ## sudo asks again after a wrong password.

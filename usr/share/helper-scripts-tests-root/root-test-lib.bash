@@ -69,13 +69,15 @@ enter_namespace() {
     exit "${exit_code}"
   fi
 
+  umask 0022
   mount --types tmpfs --options mode=0755 tmpfs /run
-  mount --types tmpfs --options mode=1777 tmpfs /tmp
   overlay /etc
   # shellcheck disable=SC2154  # set by the runner
   overlay /usr "${HELPER_SCRIPTS_REPO}/usr" "${USABILITY_MISC_REPO}/usr" "${ANON_GW_ANONYMIZER_CONFIG_REPO}/usr"
-  overlay /root
   overlay /var/lib
+  ## After the overlays: a checkout can be below /tmp or /root.
+  mount --types tmpfs --options mode=1777 tmpfs /tmp
+  mount --types tmpfs --options mode=0700 tmpfs /root
   unset HELPER_SCRIPTS_PATH PYTHONPATH
 
   mkdir -- /run/home /run/user /run/test
@@ -217,7 +219,18 @@ wayland_window() {
 }
 
 uid_of() {
-  stat --format=%u -- "/proc/$(pgrep --newest --exact -- "$1")"
+  local pid
+  if ! pid="$(pgrep --newest --exact -- "$1")"; then
+    printf '%s\n' "no process '$1'"
+    return 0
+  fi
+  stat --format=%u -- "/proc/${pid}"
+}
+
+## Usage: ended_with_error EXIT_CODE
+## 124 is a program that hangs until 'timeout' ends it.
+ended_with_error() {
+  [ "$1" -ne 0 ] && [ "$1" -ne 124 ]
 }
 
 finish() {
