@@ -17,6 +17,7 @@ import os
 import re
 
 from dist_ai import gitdiff
+from dist_ai import language_files
 from dist_ai import model
 from dist_ai.model import Edit, Rule
 
@@ -115,7 +116,8 @@ def _substitution_edits(data, table, rule_id):
 
 
 class Confusables(Rule):
-    """R-001: a non-ASCII byte. fix() substitutes the known confusable set (and,
+    """R-001: a non-ASCII byte, except the letters that language_files allows in a
+    listed file. fix() substitutes the known confusable set (and,
     in prose/markup only, smart quotes + dash entities); any other non-ASCII is
     left for a human, so detect() still reports it. A unified diff is never
     auto-substituted -- its non-ASCII (e.g. an NBSP on a context/'-'/'+' line) may
@@ -134,6 +136,11 @@ class Confusables(Rule):
     def detect(self, ctx):
         data = ctx.data
         match = NON_ASCII_RE.search(data)
+        ## source is None for a commit message and for bytes that are not UTF-8:
+        ## neither is covered by the language list.
+        if match and ctx.source is not None:
+            data = language_files.mask(ctx.source, ctx.abspath).encode("utf-8")
+            match = NON_ASCII_RE.search(data)
         if match:
             yield model.fail(
                 "R-001", "R-001 non-ASCII character(s)", ctx.path,
