@@ -26,6 +26,7 @@ Exit: 0 all pass, 1 any fail (incl. a missing required dependency).
 """
 
 import filecmp
+import json
 import os
 import re
 import shutil
@@ -238,6 +239,20 @@ def build_plane(root):
     write_result(m_dir, "kicksecure-sha-18-2-3-5-1", "kicksecure-sha", "18.2.3.5",
                  0, now, "verify-signature", None,
                  artifact_sha256=SHA256_M)
+
+    ## Two edited copies of run M's record: an impossible date (must not stop the whole site),
+    ## and a run that did not finish.
+    for name, field, value in (("baddate", "stop", {"unix": 1_700_000_000_000}),
+                               ("running", "stage", model.STAGE_RUNNING)):
+        with open(os.path.join(m_dir, "result.json"), encoding="ascii") as handle:
+            record = json.load(handle)
+        record["run"]["id"] = "kicksecure-%s-1" % name
+        record["run"]["lane"] = "kicksecure-%s" % name
+        record["run"][field] = value
+        edited_dir = os.path.join(root, "kicksecure-%s" % name, "20261006T000000Z")
+        os.makedirs(edited_dir, exist_ok=True)
+        with open(os.path.join(edited_dir, "result.json"), "w", encoding="ascii") as handle:
+            json.dump(record, handle)
 
     ## N: a step whose stderr log is MULTI-KB. The FULL log must survive to the rendered page:
     ## regression for the 1200-char render cut that showed a systemcheck run starting
@@ -652,6 +667,12 @@ check("run page shows no age", " ago<" not in a_page)
 check("run page without a result says that the finish time is unknown",
       "finish time unknown" in read(_tbad_page))
 check("overview still shows the age", " ago<" in overview)
+_baddate_page = os.path.join(out1, "kicksecure-baddate__20261006T000000Z", "index.html")
+check("run with an impossible date is NO-DATA, and the site is still generated",
+      os.path.isfile(_baddate_page) and "st-nodata" in read(_baddate_page))
+_running_page = read(os.path.join(out1, "kicksecure-running-1", "index.html"))
+check("run that did not finish shows no finish time",
+      "last update " in _running_page and "finished 2" not in _running_page)
 check("text-only run page has NO <img", "<img" not in e_page)
 check("text-only run page is still green", "st-pass" in e_page)
 

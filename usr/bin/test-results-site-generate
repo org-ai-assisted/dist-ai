@@ -248,7 +248,9 @@ def finished_text(result):
     be wrong from the next minute on."""
     if site.run_age_seconds(result, 0) is None:
         return "finish time unknown"
-    return "finished %s" % utc_text(result["run"]["stop"]["unix"])
+    run = result["run"]
+    label = "finished" if run.get("stage") == model.STAGE_FINISHED else "last update"
+    return "%s %s" % (label, utc_text(run["stop"]["unix"]))
 
 
 def load_mask_config(path):
