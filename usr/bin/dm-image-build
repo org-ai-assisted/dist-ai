@@ -666,6 +666,25 @@ main() {
       export flavors_list="${flavor}"
       export dist_build_multi_target_list="${targets[*]}"
    fi
+   ## By default, a Whonix gateway and workstation end up in one combined archive, which needs both
+   ## flavors in the same build. A build of a single one makes an image of its own instead, except
+   ## for the Windows installer, which only exists for the combined archive.
+   ## ALWAYS exported: derivative-maker honors a value inherited from the caller.
+   export dist_build_standalone=false
+   if [ "${release_set}" != "true" ] && [ -z "${only_packages}" ]; then
+      ## Split like dm-build-official-one does. 'read' fails at the end of the input.
+      local -a flavor_items=()
+      read -r -d '' -a flavor_items <<< "${flavor}" || true
+      if [ "${#flavor_items[@]}" -eq 1 ]; then
+         case "${flavor_items[0]} ${targets[*]}" in
+            *' windows'*)
+               ;;
+            whonix-*)
+               dist_build_standalone=true
+               ;;
+         esac
+      fi
+   fi
    ## Bake in the GRUB SMBIOS cmdline reader when requested. --smbios-reader is a DANGEROUS
    ## build option (it lets anyone with SMBIOS control inject the kernel cmdline), so when true
    ## route it exactly as CI does: unlock dangerous options here and pass '--smbios-reader true'
@@ -733,15 +752,6 @@ main() {
    ## A global image property -> forward regardless of --multi-target (unlike the top-level
    ## --target, which must not leak into a per-flavor VM build).
    [ "${smbios_reader}" != "true" ] || build_args+=(--smbios-reader true)
-   ## By default, a Whonix gateway and workstation end up in one combined archive, which needs both
-   ## flavors in the same build. This builds a single one, so make it an image of its own.
-   if [ "${release_set}" != "true" ] && [ -z "${only_packages}" ]; then
-      case "${flavor}" in
-         whonix-*)
-            build_args+=(--standalone true)
-            ;;
-      esac
-   fi
 
    local build_rc=0 build_start
    build_start="@$(date +%s.%N)"

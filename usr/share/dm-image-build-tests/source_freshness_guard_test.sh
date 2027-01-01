@@ -57,6 +57,9 @@ source "${test_dir}/../dist-ai-tests-common/subject-resolve.bash"
 subject="$(resolve_test_subject DM_IMAGE_BUILD dm-image-build "${test_dir}")" || exit 1
 
 work="$(mktemp --directory)"
+## main() writes below HOME and honors an inherited build slot.
+export HOME="${work}"
+unset dist_build_slot
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
