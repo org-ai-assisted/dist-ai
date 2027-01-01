@@ -2425,9 +2425,8 @@ fi
 ## pkg_dir() looks for a sibling of component_root.
 absolute_dir() {
    local logical
-   logical="$( CDPATH='' cd -- "$1" && pwd )"
-   ## 'cd' drops '..' together with a symlink before it, which can name another directory.
-   if [ "${logical}" -ef "$1" ]; then
+   ## 'cd' drops '..' together with a symlink before it, which can name another directory or none.
+   if logical="$( CDPATH='' cd -- "$1" 2>/dev/null && pwd )" && [ "${logical}" -ef "$1" ]; then
       printf '%s\n' "${logical}"
    else
       realpath -- "$1"

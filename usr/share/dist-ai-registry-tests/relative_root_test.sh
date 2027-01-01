@@ -62,6 +62,8 @@ far="$(realpath -- "${work_dir}/far")"
 check_root "${work_dir}" jump/../both "${far}/both"
 check_root "${work_dir}" jump/../only-far "${far}/only-far"
 check_root / "${work_dir}/jump/../both" "${far}/both"
+## In POSIX mode 'cd' fails here instead of trying the physical path.
+POSIXLY_CORRECT=1 check_root "${work_dir}" jump/../only-far "${far}/only-far"
 
 printf '%s\n' "relative_root_test: ${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" = 0 ]

@@ -49,6 +49,7 @@ import argparse
 import os
 import pwd
 import random
+import re
 import select
 import shlex
 import stat
@@ -115,6 +116,18 @@ def wait_for_locked(proc, timeout=10):
             return True
 
 
+def wait_for_waiter(path, timeout=10):
+    """True as soon as the kernel lists a process that waits for the lock on PATH."""
+    waiter = re.compile(r'-> FLOCK .*:%d 0 EOF$' % os.stat(path).st_ino, re.MULTILINE)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with open('/proc/locks', encoding='ascii') as handle:
+            if waiter.search(handle.read()):
+                return True
+        time.sleep(0.05)
+    return False
+
+
 def make_source_script(tmp, lockfile_sh):
     """A script that sources lockfile.sh (optional LOCK_NAME from $1), then
     prints LOCKED and sleeps $2 -- run concurrently to observe the lock."""
@@ -173,6 +186,14 @@ def source_mode_tests(lockfile_sh, check):
           other.stdout.strip())
     holder.wait(timeout=15)
 
+    ## an exported LOCK_WAIT is for this lock only, not for those of child processes.
+    parent = os.path.join(tmp, 'wait_parent.sh')
+    write_exec(parent, '#!/bin/bash\nsource %s\nbash -c \'echo "W=${LOCK_WAIT:-unset}"\'\n'
+               % shlex.quote(lockfile_sh))
+    leak = run(['env', 'LOCK_WAIT=true', parent])
+    check('source: no LOCK_WAIT leak to child processes',
+          leak.stdout.strip() == 'W=unset', (leak.stdout + leak.stderr).strip())
+
     ## a path-like key (contains '/' and '.') is handled.
     keyed = run([src, 'svc/onionv3.rend', '0'])
     check('source: path-like key handled',
@@ -204,19 +225,21 @@ def wrap_mode_tests(lockfile_sh, check):
     holder.wait(timeout=15)
 
     ## LOCK_WAIT=true: run after the holder instead of skipping.
-    ended = os.path.join(tmp, 'holder-ended')
-    holder = bg([lockfile_sh, 'wW', '--', 'bash', '-c',
-                 'echo LOCKED; sleep 2; touch -- "$1"', 'bash', ended])
+    holder = subprocess.Popen(
+        [lockfile_sh, 'wW', '--', 'bash', '-c', 'echo LOCKED; read -r -t 60'],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     locked = wait_for_locked(holder)
-    waited = run(['env', 'LOCK_WAIT=true', lockfile_sh, 'wW', '--', 'bash', '-c',
-                  'test -e "$1" && echo "AFTER W=${LOCK_WAIT:-unset}"',
-                  'bash', ended])
+    contender = bg(['env', 'LOCK_WAIT=true', lockfile_sh, 'wW', '--', 'bash', '-c',
+                    'echo "RAN W=${LOCK_WAIT:-unset}"'])
+    waiting = wait_for_waiter(os.path.join(
+        os.environ.get('XDG_RUNTIME_DIR') or '/run/user/%d' % os.getuid(),
+        'flocker-temp-folder', 'wW'))
+    holder.communicate('\n', timeout=15)
+    out = contender.communicate(timeout=15)[0].strip()
     check('wrap: LOCK_WAIT runs after the holder',
-          locked and waited.stdout.strip() == 'AFTER W=unset'
-          and waited.returncode == 0,
-          'locked=%s %r rc=%d' % (locked, (waited.stdout + waited.stderr).strip(),
-                                  waited.returncode))
-    holder.wait(timeout=15)
+          locked and waiting and out == 'RAN W=unset' and contender.returncode == 0,
+          'locked=%s waiting=%s %r rc=%d' % (locked, waiting, out,
+                                             contender.returncode))
 
     ## exit-code propagation.
     rc7 = run([lockfile_sh, 'wC', '--', 'bash', '-c', 'exit 7'])

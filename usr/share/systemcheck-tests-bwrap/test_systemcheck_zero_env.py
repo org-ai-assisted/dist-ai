@@ -180,15 +180,27 @@ class TestSingleInstance(unittest.TestCase):
     open. Giving up would fail the unit and lose its warnings. Running beside it
     would mix up the messages: both use the same msgcollector identifier."""
 
-    ## The other instance: holds the lock, then prints RELEASED. 'read' returns as
-    ## soon as it has the lock.
+    ## The other instance holds the lock until the launcher has exited or the kernel
+    ## lists it as waiting for the lock. Exit status: that of the launcher.
     OTHER_INSTANCE = (
-        'exec 4>&1\n'
+        'mkfifo /tmp/release && exec 5<>/tmp/release\n'
         'exec 3< <(/usr/libexec/helper-scripts/lockfile.sh /usr/bin/systemcheck'
-        ' -- bash -c "echo LOCKED; sleep 3; echo RELEASED >&4")\n'
+        ' -- bash -c "echo LOCKED; read -r -t 60 -u 5")\n'
         'read -r -u 3 state\n'
         '[ "${state}" = LOCKED ] || exit 99\n'
-        '"$@"\n')
+        'lock="${XDG_RUNTIME_DIR}/flocker-temp-folder/'
+        '_slash_usr_slash_bin_slash_systemcheck"\n'
+        'inode="$(stat --format=%i -- "${lock}")"\n'
+        '"$@" &\n'
+        'launcher="$!"\n'
+        'while [ -n "$(jobs -rp)" ]'
+        ' && ! grep --quiet -- "-> FLOCK .*:${inode} 0 EOF" /proc/locks; do\n'
+        '  [ "${SECONDS}" -lt 50 ] || exit 98\n'
+        '  sleep 0.1\n'
+        'done\n'
+        'echo RELEASED\n'
+        'echo >&5\n'
+        'wait "${launcher}"\n')
 
     def _run_while_locked(self, args: list):
         return exec_launcher_forced_fallback(
