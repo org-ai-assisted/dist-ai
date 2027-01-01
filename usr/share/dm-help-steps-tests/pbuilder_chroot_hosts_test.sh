@@ -41,6 +41,14 @@ trap cleanup EXIT
 ## The pbuilder configuration is a shell script: the path must survive that.
 binary_dir="${work_dir}/binary\$HOME"
 
+## Records the mode a file has at the moment it becomes visible: another build
+## process can copy it right then.
+# shellcheck disable=SC2317  # called by the sourced fragments
+mv() {
+   command mv "$@"
+   stat --format='%a %n' -- "${@: -1}" >> "${work_dir}/modes"
+}
+
 ## Input of the fragments.
 # shellcheck disable=SC2034
 write_configuration() {
@@ -98,6 +106,8 @@ check "the chroot resolves only localhost and the hostname" \
 check "every account in the chroot can read the file" \
    "644" "$(stat --format=%a -- "${work_dir}/chroot/etc/hosts")"
 
+check "the hosts file is readable from the moment it exists" \
+   "644 ${binary_dir}/pbuilder-conf-files/hosts" "$(grep -- '/hosts$' "${work_dir}/modes")"
 check "only the owner can read the pbuilder configuration, which may contain a proxy password" \
    "600" "$(stat --format=%a -- "${binary_dir}/pbuilder.conf")"
 
