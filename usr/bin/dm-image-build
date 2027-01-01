@@ -707,9 +707,10 @@ main() {
                ;;
          esac
       done
-      ## A space-separated list. 'read' splits it without pathname expansion.
+      ## Split at any whitespace, as dm-build-official-one does, without pathname
+      ## expansion. 'read' returns 1 at the end of the input.
       local -a flavor_items=()
-      read -r -a flavor_items <<< "${flavor}"
+      read -r -d '' -a flavor_items <<< "${flavor}" || true
       if [ "${vm_target}" = "true" ] && ! whonix_flavors_paired "${flavor_items[@]}"; then
          dist_build_standalone=true
       fi
