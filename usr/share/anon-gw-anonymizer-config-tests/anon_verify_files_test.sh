@@ -49,8 +49,10 @@ printf '%s\n' '#!/bin/bash' 'exit 0' > "${work_dir}/leaprun"
 chmod +x -- "${work_dir}/leaprun"
 
 tor_command="$(grep --after-context=1 --fixed-strings -- '[action:anonymizer-tor-verify-config]' "${privleap_conf}")"
-report="$(PATH="${work_dir}:${PATH}" timeout --kill-after=5 60 "${usr_dir}/bin/anon-verify" 2>&1)" || true
+mkdir -- "${work_dir}/tmp"
+report="$(TMPDIR="${work_dir}/tmp" PATH="${work_dir}:${PATH}" timeout --kill-after=5 60 "${usr_dir}/bin/anon-verify" 2>&1)" || true
 check 'the report is complete' "${report}" 'files are used as Tor configuration files'
+check 'no copy of the configuration is left behind' "files: $(find "${work_dir}/tmp" -type f | wc --lines)." 'files: 0.'
 for option in --defaults-torrc -f; do
   file="${tor_command#* "${option}" }"
   file="${file%% *}"
@@ -62,7 +64,11 @@ done
 mkdir -- "${work_dir}/conf"
 printf '%s\n' 'SocksPort 1' > "${work_dir}/conf/a.conf"
 printf '%s\n' 'Foo 1' > "${work_dir}/conf/b.conf"
-chmod 000 -- "${work_dir}/conf/a.conf"
+true > "${work_dir}/conf/empty.conf"
+chmod 000 -- "${work_dir}/conf/a.conf" "${work_dir}/conf/empty.conf"
+mkdir -- "${work_dir}/locked"
+printf '%s\n' "%include ${work_dir}/locked" > "${work_dir}/conf/c.conf"
+chmod 000 -- "${work_dir}/locked"
 cat > "${work_dir}/unreadable.sh" <<'CASE'
 #!/bin/bash
 set -o errexit -o nounset -o pipefail
@@ -81,6 +87,8 @@ if [ "$(id --user)" = 0 ]; then
 fi
 report="$("${as_owner[@]}" bash "${work_dir}/unreadable.sh" "${work_dir}/conf" 2>&1)" || true
 check 'an unreadable file is named' "${report}" "no permission to read '${work_dir}/conf/a.conf'"
+check 'an unreadable folder is named' "${report}" "no permission to read folder '${work_dir}/locked'"
+check 'an empty file needs no permission: Tor ignores it' "${report//empty.conf/EMPTY}." "${report}."
 check 'the other files are still searched' "${report}" 'b.conf:1:Foo 1'
 
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"

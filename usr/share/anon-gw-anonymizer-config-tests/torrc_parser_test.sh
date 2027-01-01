@@ -252,6 +252,16 @@ check_include 'an empty file is not read' no "Start parsing file ${include_dir}/
 include_output="$(run_parser "${include_dir}/chain0.conf")"
 check_include '31 nested includes are an error' yes 'too many nested'
 
+printf '%s' "%include ${include_dir}/used.conf" > "${include_dir}/no_line_break.conf"
+include_output="$(run_parser "${include_dir}/no_line_break.conf")"
+check_include 'an include without a line break after it is followed' yes "parsing file ${include_dir}/used.conf"
+## A relative name that 'find' would read as an option, and then search the current folder.
+mkdir --parents -- "${include_dir}/relative/-L"
+printf '%s\n' 'SocksPort 1' | tee -- "${include_dir}/relative/-L/inside.conf" "${include_dir}/relative/outside.conf" >/dev/null
+include_output="$(cd -- "${include_dir}/relative" && run_parser -L)"
+check_include "a folder name starting with '-' is read" yes './-L/inside.conf'
+check_include 'the current folder is not read instead' no 'outside.conf'
+
 printf '%s\n' ""
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"
 [ "${fail_count}" -eq 0 ]

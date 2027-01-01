@@ -75,7 +75,7 @@ check bin/anon-log 0 "[warn] before_]0;title_after"
 check libexec/gateway-shortcuts/restarttor 0 "[warn] before_]0;title_after"
 
 ## The option name is searched literally, not as a pattern.
-printf '%s\n' 'a(b[c^ 1' 'Bridge secret' > "${work_dir}/torrc"
+printf '%s\n' 'a(b[c^ 1' 'Bridge secret' '+Added 1' 'SocksPort secret' > "${work_dir}/torrc"
 cat > "${work_dir}/search.sh" <<'CASE'
 #!/bin/bash
 source "${ANON_GW_ANONYMIZER_CONFIG_PATH}/usr/libexec/anon-gw-anonymizer-config/torrc-parser"
@@ -98,6 +98,8 @@ check_search() {
 
 check_search 'a(b[c^' 'torrc:1:a(b[c^ 1'
 check_search '.*' '(none -- no files'
+check_search 'Added' 'torrc:3:+Added 1'
+check_search 'Socks' '(none -- no files'
 check_search '' 'name of the unknown option could not be read'
 check_search $'missing\nsecret' '(none -- no files'
 
