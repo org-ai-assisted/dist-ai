@@ -101,7 +101,7 @@ target_explicit="false"
 ## both the single-flavor default AND --release-set, so NOT in the mutual-exclusion group.
 ## Empty = the DEFAULT per-user, unslotted layout (what dm-release-run + the result harness read).
 build_slot=""
-## --only-packages 'p1 p2': build ONLY these derivative source packages into the slot-local repo,
+## --only-packages 'p1 p2': build ONLY these derivative source packages into the local apt repo,
 ## NO image. Fast-iteration primitive: runs the Phase-0/2 prereqs (cowbuilder base, local deps) +
 ## create-debian-packages for just these packages, skips the raw base + every per-flavor image
 ## (dist_build_only_packages set -> dm-build-official-one short-circuits create-raw-image + Phase 3).
@@ -131,11 +131,12 @@ and the cowbuilder cache are all slot-qualified, so concurrent SAME-USER builds 
 a release set) never collide. Opt-in: the default (no --build-slot) keeps the per-user, unslotted
 layout that dm-release-run + the result harness read. NAME: [A-Za-z0-9_-], no leading '-'.
 --only-packages 'P...' builds ONLY the named derivative source packages into the
-slot-local apt repo and NO image (fast iteration): it runs the package-build prerequisites
+local apt repo and NO image (fast iteration): it runs the package-build prerequisites
 + sign+tag, skips the raw base and every per-flavor image, and is minutes not ~1h. The
-built .deb(s) land under /srv/derivative-maker/<user>/<slot>/aptrepo_local/kicksecure/pool.
+built .deb(s) land under /srv/derivative-maker/<user>[/<slot>]/aptrepo_local/kicksecure/pool.
 Mutually exclusive with --flavor/--target/--release-set/--smbios-reader;
-composes with --build-slot (use --build-slot dmb-<session> on a per-session build account).
+composes with --build-slot. A per-session build account needs no slot, except for two
+builds at the same time.
 --smbios-reader true bakes in the GRUB SMBIOS kernel-cmdline reader (REQUIRED for
 the dm-smbios-reader boot-test harness; keep false for any production/shipping image).
 --dry-run true builds dummy images (fast pipeline check). --ref COMMITISH fetches
@@ -741,12 +742,12 @@ main() {
 
    printf '%s\n' "${me}: build finished rc=${build_rc} $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-   ## Packages-only: there is no image; report the built .deb(s) in the slot-local apt repo pool
+   ## Packages-only: there is no image; report the built .deb(s) in the local apt repo pool
    ## (local_apt_repository_base = /srv/derivative-maker/<user>[/<slot>], repo subfolder aptrepo_local/
    ## kicksecure) so the caller sees exactly what landed for the apt upgrade. find (recursive) --
    ## reprepro nests under pool/<component>/<p>/<pkg>/.
    if [ -n "${only_packages}" ]; then
-      printf '%s\n' "${me}: resulting package(s) in the slot-local apt repo (newest first):"
+      printf '%s\n' "${me}: resulting package(s) in the local apt repo (newest first):"
       local apt_pool="${local_apt_repository_base:-/srv/derivative-maker/$(id --user --name)${effective_slot:+/${effective_slot}}}/aptrepo_local/kicksecure/pool"
       if [ -d "${apt_pool}" ]; then
          find "${apt_pool}" -name '*.deb' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -20 | cut -d' ' -f2- || true
