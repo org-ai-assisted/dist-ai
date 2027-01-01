@@ -26,13 +26,14 @@ Reachability (which tree files run as root), from three sources:
      tree file that ships it (the unit and its ExecStart target routinely live
      in different submodules; genmkfile '#pkg' suffixes are stripped).
   2. root-guarded scripts -- a script that self-asserts it must run as root
-     (a root_check/require_root helper, or a 'must be run as root' guard). The
+     (a root_check/require_root helper, or a 'must be run as root' guard), or
+     restarts itself with sudo ('sudo -- "$0" "$@"'). The
      enum is reference-driven and cannot see a script invoked only by an
      out-of-tree hook, so this catches the self-gated root helpers (e.g.
      virusforget). HONEST SCOPE: a high-precision textual signal, NOT a parse
      of the '[ "$(id -u)" != 0 ]' conditional (that bash-conditional parser is
      the trap this deliberately avoids) -- so an unnamed inline gate is missed.
-  3. one hop of source/'.'/direct-exec from any reachable script into a sibling
+  3. one hop of source/'.'/direct-exec/env from any reachable script into a sibling
      script in the same tree.
 
 Exploitability is a REVIEW verdict a human makes per candidate; this tool emits
@@ -72,6 +73,7 @@ from dist_ai.dm_tree import (  # noqa: E402
     submodule_paths,
     walk_tree,
 )
+from dist_ai.rules._helpers import SUDO_VALUE_LONG, SUDO_VALUE_SHORT  # noqa: E402
 
 
 ENUM_TOOL = "dm-root-scripts-enum"
@@ -313,6 +315,35 @@ def _func_called(tree, name):
 SUDO_ESCALATION_RE = re.compile(r"\bSUDO_TO_ROOT\b")
 
 
+## The spellings of "this script" as the command that sudo runs.
+SELF_WORDS = frozenset((
+    "$0", '"$0"', '"${0}"', '"$BASH_SOURCE"', '"${BASH_SOURCE}"',
+    '"${BASH_SOURCE[0]}"'))
+
+
+def _restarts_itself_as_root(tree, source):
+    """True if the script runs itself with sudo ('sudo -- "$0" "$@"', also behind
+    'exec'): what follows runs as root. 'sudo --user=NAME "$0"' switches to another
+    account instead. Only the spellings in SELF_WORDS count."""
+    for call in bash_ast.call_exprs(tree):
+        if bash_ast.command_basename(call) == "exec":
+            call = {**call, "Args": bash_ast.args(call)[1:]}
+        if bash_ast.command_basename(call) != "sudo":
+            continue
+        account = "root"
+        expect_account = False
+        for kind, _word, text in bash_ast.command_tokens(
+                call, source, SUDO_VALUE_SHORT, SUDO_VALUE_LONG):
+            if kind == "value" and expect_account:
+                account = text
+            expect_account = kind == "opt" and text in ("-u", "--user")
+            if kind == "opt" and text.startswith("--user="):
+                account = text[len("--user="):]
+            if kind == "operand" and text in SELF_WORDS and account == "root":
+                return True
+    return False
+
+
 def is_root_guarded(source):
     ## A root-require FUNCTION CALL is authoritative -- a script that calls
     ## root_check IS a root entry point even if it elsewhere mentions a refusal
@@ -325,6 +356,8 @@ def is_root_guarded(source):
         tree = bash_ast.parse_normalized(source)
     except bash_ast.BashParseError:
         tree = None
+    if tree is not None and _restarts_itself_as_root(tree, source):
+        return True
     raw = source.encode("utf-8")
     for name in ROOT_REQUIRE_FUNCS:
         if tree is not None:
@@ -340,31 +373,32 @@ def is_root_guarded(source):
     return _requires_root_text(source)
 
 
-def sourced_targets(tree, source, by_path, by_base):
+def sourced_targets(tree, by_path, by_base):
     """One hop: the tree files a reachable script sources/'.'s or directly execs
-    by an ABSOLUTE path. A '/'-path is never a shell function, so no
-    function-shadow check applies; a leading '--' after source is skipped."""
+    by an ABSOLUTE path, also through 'env'. A '/'-path is never a shell function,
+    so no function-shadow check applies; a leading '--' after source is skipped.
+
+    A path with an expansion ('${HELPER_SCRIPTS_PATH:-}/usr/libexec/...') counts if
+    its literal rest is exactly an installed path. An argument of env that names an
+    installed file counts even if it is not the command: an over-report."""
     for call in bash_ast.call_exprs(tree):
-        cmd = bash_ast.command_basename(call)
-        if cmd is None:
-            continue
         args = bash_ast.args(call)
-        name_full = bash_ast.command_name(call)
+        cmd = bash_ast.command_basename(call)
         if cmd in (".", "source"):
             rest = args[1:]
             if rest and bash_ast.word_string(rest[0]) == "--":
                 rest = rest[1:]
             candidates = rest[:1]
-        elif name_full and name_full.startswith("/"):
-            candidates = args[:1]
+        elif cmd == "env":
+            candidates = args[1:]
         else:
-            continue
+            candidates = args[:1]
         for word in candidates:
             program = bash_ast.word_string(word)
-            if not program or not program.startswith("/"):
-                continue
-            for resolved in resolve_targets(program, by_path, by_base):
-                yield resolved
+            if program is None:
+                yield from by_path.get(bash_ast.word_literal_text(word), ())
+            elif program.startswith("/"):
+                yield from resolve_targets(program, by_path, by_base)
 
 
 def severity_of(rule, factors, weight):
@@ -523,7 +557,7 @@ def collect_reachable(dm_root, enum_report, tree_files, submodules,
         except bash_ast.BashParseError:
             continue
         source = read_text(abs_path)
-        for resolved in sourced_targets(tree, source, by_path, by_base):
+        for resolved in sourced_targets(tree, by_path, by_base):
             add(resolved, "sourced")
 
     return reachable

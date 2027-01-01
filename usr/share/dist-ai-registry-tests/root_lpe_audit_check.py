@@ -46,6 +46,10 @@ EXPECTED = [
     ("vuln-mixed-body", "home-recursive-write", "HIGH"),         ## refusal text inside a real root_check
     ("vuln-text-cross-clause", "home-recursive-write", "HIGH"),  ## 'do not run ...' spanning clauses
     ("vuln-text-both", "home-recursive-write", "HIGH"),          ## separate refusal beside a root gate
+    ("vuln-selfsudo", "home-recursive-write", "MEDIUM"),         ## sudo ... -- "$0" "$@"
+    ("vuln-exec-selfsudo", "home-recursive-write", "MEDIUM"),    ## exec sudo --user root "${BASH_SOURCE[0]}"
+    ("vuln-hop-source", "home-recursive-write", "MEDIUM"),       ## source "${BASE:-}"/usr/...
+    ("vuln-hop-env", "home-recursive-write", "MEDIUM"),          ## env ... "${BASE:-}/usr/..."
 ]
 
 ## Paths that must have ZERO findings: the safe counterparts, AND a root-guarded
@@ -56,7 +60,8 @@ EXPECTED = [
 ## script that calls the refusing help-steps/pre root_check.
 SAFE_PATHS = ("safe-boot", "safe-guarded", "safe-round2", "vuln-ci",
               "safe-env-dashdash", "safe-env-expand", "safe-refuses-root",
-              "safe-text-refusal", "safe-string-mention", "safe-sudo-escalation")
+              "safe-text-refusal", "safe-string-mention", "safe-sudo-escalation",
+              "safe-selfsudo")
 
 
 def _sev_ok(actual, minimum):

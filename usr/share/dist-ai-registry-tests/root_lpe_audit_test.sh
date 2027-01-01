@@ -334,6 +334,54 @@ chmod +w /etc/targetpkg.conf
 source /usr/lib/targetpkg/safe.sh -- "/home/${tu}/evil"
 EOF
 
+## VULN: a tool that the user starts and that restarts itself with sudo (gsudo-wl
+## shape). Its hops have a path with an overridable base.
+write 'packages/kicksecure/targetpkg/usr/bin/vuln-selfsudo' <<'EOF'
+#!/bin/bash
+source "${TARGETPKG_PATH:-}"/usr/libexec/targetpkg/vuln-hop-source
+if [ "$(id --user)" != '0' ]; then
+  sudo "${sudo_options[@]}" DISPLAY="${DISPLAY-}" -- "$0" "$@"
+  exit "$?"
+fi
+variables="$(env --ignore-environment PATH="${PATH}" "${TARGETPKG_PATH:-}/usr/libexec/targetpkg/vuln-hop-env")"
+chown --recursive root:root "/home/$1/selfsudo"
+EOF
+write 'packages/kicksecure/targetpkg/usr/libexec/targetpkg/vuln-hop-source' <<'EOF'
+#!/bin/bash
+chown --recursive root:root "/home/$1/hopsource"
+EOF
+write 'packages/kicksecure/targetpkg/usr/libexec/targetpkg/vuln-hop-env' <<'EOF'
+#!/bin/bash
+chown --recursive root:root "/home/$1/hopenv"
+EOF
+
+## VULN: the same behind exec, with the account root named.
+write 'packages/kicksecure/targetpkg/usr/bin/vuln-exec-selfsudo' <<'EOF'
+#!/bin/bash
+[ "$(id --user)" = '0' ] || exec sudo --user root -- "${BASH_SOURCE[0]}" "$@"
+chown --recursive root:root "/home/$1/execselfsudo"
+EOF
+
+## SAFE: restarts itself as another account that is not root.
+write 'packages/kicksecure/targetpkg/usr/bin/safe-selfsudo-long' <<'EOF'
+#!/bin/bash
+sudo --user="${SUDO_USER}" -- "$0" "$@"
+chown --recursive user:user "/home/$1/long"
+EOF
+write 'packages/kicksecure/targetpkg/usr/bin/safe-selfsudo-short' <<'EOF'
+#!/bin/bash
+sudo -u user -- "$0" "$@"
+chown --recursive user:user "/home/$1/short"
+EOF
+
+## SAFE: only mentions it, and runs another program with sudo.
+write 'packages/kicksecure/targetpkg/usr/bin/safe-selfsudo-mention' <<'EOF'
+#!/bin/bash
+printf '%s\n' 'Run: sudo -- "$0" "$@"'
+sudo -- systemctl restart unit
+chown --recursive user:user "/home/$1/mention"
+EOF
+
 ## NOT-SHIPPED: a self-gated root helper under ci/ (no FHS install path). Even
 ## with a real home-write vuln it is NOT a root entry point on a user system, so
 ## it must NOT enter the root surface (regression: root-guard reachability was
