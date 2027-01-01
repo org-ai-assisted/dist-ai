@@ -81,6 +81,9 @@ check_standalone true --flavor whonix-gateway-lxqt --target virtualbox
 check_standalone true --flavor whonix-workstation-lxqt --target virtualbox
 check_standalone true --flavor whonix-gateway-cli --target qcow2
 check_standalone true --flavor ' whonix-gateway-lxqt' --target virtualbox
+check_standalone true --flavor whonix-workstation-lxqt --target virtualbox --target windows
+check_standalone true --flavor whonix-gateway-lxqt --target windows --target virtualbox
+check_standalone true --flavor 'whonix-workstation-lxqt kicksecure-lxqt' --target virtualbox
 
 ## An inherited value must not reach these builds.
 export dist_build_standalone=true

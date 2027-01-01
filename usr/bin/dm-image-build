@@ -667,23 +667,18 @@ main() {
       export dist_build_multi_target_list="${targets[*]}"
    fi
    ## By default, a Whonix gateway and workstation end up in one combined archive, which needs both
-   ## flavors in the same build. A build of a single one makes an image of its own instead, except
-   ## for the Windows installer, which only exists for the combined archive.
+   ## flavors in the same build. Without both, each makes an image of its own instead. Exception:
+   ## nothing but the Windows installer, which only exists for the combined archive.
    ## ALWAYS exported: derivative-maker honors a value inherited from the caller.
    export dist_build_standalone=false
-   if [ "${release_set}" != "true" ] && [ -z "${only_packages}" ]; then
-      ## Split like dm-build-official-one does. 'read' fails at the end of the input.
-      local -a flavor_items=()
-      read -r -d '' -a flavor_items <<< "${flavor}" || true
-      if [ "${#flavor_items[@]}" -eq 1 ]; then
-         case "${flavor_items[0]} ${targets[*]}" in
-            *' windows'*)
-               ;;
-            whonix-*)
-               dist_build_standalone=true
-               ;;
-         esac
-      fi
+   if [ "${release_set}" != "true" ] && [ -z "${only_packages}" ] && [ "${targets[*]}" != "windows" ]; then
+      case "${flavor}" in
+         *whonix-gateway-*whonix-workstation-*)
+            ;;
+         *whonix-*)
+            dist_build_standalone=true
+            ;;
+      esac
    fi
    ## Bake in the GRUB SMBIOS cmdline reader when requested. --smbios-reader is a DANGEROUS
    ## build option (it lets anyone with SMBIOS control inject the kernel cmdline), so when true
