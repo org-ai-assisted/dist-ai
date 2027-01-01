@@ -36,6 +36,10 @@ from systemcheck_testlib import (
 
 FILE = 'check_secure_boot.bsh'
 
+ENABLED = '>Enabled</font> (firmware: UEFI)'
+DISABLED = '>Disabled</font> (firmware: UEFI)'
+UNAVAILABLE = '>Unavailable</font> (firmware: BIOS)'
+
 ## dkms_mok_variables_set is sourced from shim-signed-mok-setup; stub it to point
 ## every MOK key file at /nonexistent so `[ -f ... ]` is false everywhere. This
 ## makes the DKMS-keys branch "No" and the shim-keys branch "Absent", and keeps
@@ -83,35 +87,32 @@ class TestSecureBootIsolatedScenarios(ScenarioTestBase):
             stubs='check_secure_boot_enabled() { return 0; }\n'
                   + DKMS_STUB + MOKUTIL_STUB,
             hide_dirs=['/sys/firmware'])
-        self.assertIn('BIOS, Secure Boot unavailable', r.joined())
+        self.assertIn(UNAVAILABLE, r.joined())
         self.assertTrue(r.has_severity('info'))
         self.assertEqual(r.exit_code, '0')
 
     ## -- scenario 2: Secure Boot Enabled ----------------------------------
     def test_secure_boot_enabled(self) -> None:
         r = self._run_efi_present(0)
-        self.assertIn('UEFI, Secure Boot enabled', r.joined())
-        self.assertNotIn('UEFI, Secure Boot disabled', r.joined())
+        self.assertIn(ENABLED, r.joined())
+        self.assertNotIn(DISABLED, r.joined())
         self.assertTrue(r.has_severity('info'))
         self.assertEqual(r.exit_code, '0')
 
     ## -- scenario 3: Secure Boot Disabled ---------------------------------
     def test_secure_boot_disabled(self) -> None:
         r = self._run_efi_present(1)
-        self.assertIn('UEFI, Secure Boot disabled', r.joined())
-        self.assertNotIn('UEFI, Secure Boot enabled', r.joined())
+        self.assertIn(DISABLED, r.joined())
+        self.assertNotIn(ENABLED, r.joined())
         self.assertTrue(r.has_severity('info'))
         self.assertEqual(r.exit_code, '0')
 
     ## -- scenario 4: Secure Boot state Unknown ----------------------------
     def test_secure_boot_unknown(self) -> None:
-        ## Indeterminate SB state: a verbose-only WARNING is emitted, and because
-        ## the shared flag defaults to false the Firmware line reports "disabled".
         r = self._run_efi_present(2, sbe_stdout='mokutil exploded')
-        self.assertIn('Unable to detect Secure Boot status', r.joined())
-        self.assertIn('UEFI, Secure Boot disabled', r.joined())
+        self.assertIn('<font color="red">Unknown</font>', r.joined())
+        self.assertIn('mokutil exploded', r.joined())
         self.assertTrue(r.has_severity('warning'))
-        self.assertTrue(r.has_severity('info'))
         self.assertEqual(r.exit_code, '0')
 
     ## -- mokutil-installed verbose line (reachable via the stub) ----------
@@ -122,7 +123,7 @@ class TestSecureBootIsolatedScenarios(ScenarioTestBase):
         self.assertIn('>Yes<', r.joined())
 
     ## -- firmware boot-lane evidence line (verbose) -----------------------
-    ## The explicit "Firmware" status line must report the three lanes so a
+    ## The "Secure Boot" status line must report the three lanes so a
     ## test-result page (and the harness firmware-evidence probe) can prove
     ## which lane the guest actually booted.
     def test_firmware_lane_bios_when_not_efi(self) -> None:
@@ -132,33 +133,30 @@ class TestSecureBootIsolatedScenarios(ScenarioTestBase):
             stubs='check_secure_boot_enabled() { return 0; }\n'
                   + DKMS_STUB + MOKUTIL_STUB,
             hide_dirs=['/sys/firmware'])
-        self.assertIn('BIOS, Secure Boot unavailable', r.joined())
-        self.assertNotIn('UEFI, Secure Boot enabled', r.joined())
-        self.assertNotIn('UEFI, Secure Boot disabled', r.joined())
+        self.assertIn(UNAVAILABLE, r.joined())
+        self.assertNotIn(ENABLED, r.joined())
+        self.assertNotIn(DISABLED, r.joined())
 
     def test_firmware_lane_uefi_secureboot_when_enabled(self) -> None:
         r = self._run_efi_present(0)
-        self.assertIn('UEFI, Secure Boot enabled', r.joined())
-        self.assertNotIn('BIOS, Secure Boot unavailable', r.joined())
-        ## Exactly one lane: the "disabled" Firmware line must NOT also appear, or
+        self.assertIn(ENABLED, r.joined())
+        self.assertNotIn(UNAVAILABLE, r.joined())
+        ## Exactly one lane: the "Disabled" line must NOT also appear, or
         ## the page would report two conflicting lanes for one boot.
-        self.assertNotIn('UEFI, Secure Boot disabled', r.joined())
+        self.assertNotIn(DISABLED, r.joined())
 
     def test_firmware_lane_uefi_when_sb_disabled(self) -> None:
         r = self._run_efi_present(1)
-        self.assertIn('UEFI, Secure Boot disabled', r.joined())
-        self.assertNotIn('UEFI, Secure Boot enabled', r.joined())
-        self.assertNotIn('BIOS, Secure Boot unavailable', r.joined())
+        self.assertIn(DISABLED, r.joined())
+        self.assertNotIn(ENABLED, r.joined())
+        self.assertNotIn(UNAVAILABLE, r.joined())
 
     def test_firmware_lane_uefi_when_sb_unknown(self) -> None:
-        ## SB state indeterminate: the shared flag defaults to false, so the
-        ## Firmware line reports "disabled" alongside a verbose warning.
         r = self._run_efi_present(2, sbe_stdout='mokutil exploded')
-        self.assertIn('Unable to detect Secure Boot status', r.joined())
-        self.assertIn('UEFI, Secure Boot disabled', r.joined())
-        self.assertNotIn('UEFI, Secure Boot enabled', r.joined())
-        ## EFI is present, so the BIOS lane must not also be claimed.
-        self.assertNotIn('BIOS, Secure Boot unavailable', r.joined())
+        self.assertIn('firmware: UEFI', r.joined())
+        ## The state is unknown, so no line may claim one.
+        for claim in (ENABLED, DISABLED, UNAVAILABLE):
+            self.assertNotIn(claim, r.joined())
 
 
 if __name__ == '__main__':

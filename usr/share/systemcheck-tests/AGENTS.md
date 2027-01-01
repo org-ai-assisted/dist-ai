@@ -19,7 +19,8 @@ The trixie-rewrite findings filed as org-ai-assisted/systemcheck #19/#20/#21 are
 - a non-CI headless/sessionless run WARNS (or reports its real result); it does not force N/A
   (#20). `--ci` still skips via `systemcheck_nosession_autoskip=true`.
 - a config drop-in MAY clear `systemcheck_kernel_hardening_token_list` (#19).
-- Secure Boot / firmware is one prose line `Firmware: {BIOS|UEFI}, Secure Boot
-  {enabled|disabled|unavailable}` + a verbose-only warning when indeterminate, NOT structured
-  `>TOKEN<` tags (#21). Unknown SB defaults the shared flag to disabled.
+- Secure Boot is one line `Secure Boot: {Enabled|Disabled|Unavailable} (firmware: {UEFI|BIOS})`,
+  or a verbose-only warning `Unknown`. Unknown SB defaults the shared flag to disabled.
+- Status lines (`test_status_style.py`): `OK.` or ONE colored word, then the details without color.
+  Green: good. Orange: acceptable, not perfect; info lines only. Red: a problem; every warning and error.
 - the kernel `BUG` match is case-insensitive by design; the `BUG at` oops form IS matched (#21).

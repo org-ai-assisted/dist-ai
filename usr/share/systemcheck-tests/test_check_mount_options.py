@@ -13,9 +13,9 @@ check_mount_options first surfaces the EFFECTIVE level via `leaprun
 remount-secure-level` (`remount-secure --print-effective-level`; the level actually enforced at boot, so
 a `noremountsecure` kernel-cmdline off-switch reads as level 0 even when a higher
 level is configured on disk -- `--print-config-level` would hide that). Level 3 (most
-restrictive) is a green INFO line; a lower level is an orange
+restrictive) is a green INFO line; a lower level is a red
 warning and a failure (EXIT_CODE), except for level 2 on Whonix-Workstation: an orange
-INFO notice, a failure ONLY under --ci; an unreadable level is an orange
+INFO notice, a failure ONLY under --ci; an unreadable level is a red
 "Unknown" warning and a failure. The level is always shown, not only
 if verbose. Whonix-Workstation also explains that Tor Browser cannot start at level 3.
 
@@ -26,8 +26,8 @@ bind-mounts inject noexec into its OWN mount namespace, so an in-process audit
 would read those three paths as noexec and MASK a real missing-noexec -- a
 fabricated pass. The daemon audits the real system mount table. The verdict
 translates to a systemcheck result: exit 0 -> green info (verbose-gated); a
-deviation exit -> an orange "Missing" warning listing the DEVIATION lines; a
-failed run (no deviation lines) -> an orange "Unknown" warning. All set
+deviation exit -> a red "Missing" warning listing the DEVIATION lines; a
+failed run (no deviation lines) -> a red "Unknown" warning. All set
 EXIT_CODE.
 
 The level query goes through leaprun as well: the confinement's user namespace shows
@@ -135,7 +135,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         self.assertTrue(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '1')
         self.assertIn('/boot', r.joined())
-        self.assertIn('<font color="orange">Missing</font>', r.joined())
+        self.assertIn('<font color="red">Missing</font>', r.joined())
 
     def _disabled_service(self, verbose: int):
         r = run_check_scenario(
@@ -146,7 +146,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
             stubs=DEVIATION_STUB)
         self.assertTrue(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '1')
-        self.assertIn('<font color="orange">Disabled</font>', r.joined())
+        self.assertIn('<font color="red">Disabled</font>', r.joined())
         self.assertIn('sudo systemctl enable --now remount-secure.service', r.joined())
         return r.joined()
 
@@ -167,8 +167,8 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
                                env_setup='verbose=0\nSTUB_LEVEL=3', stubs=INDETERMINATE_STUB)
         self.assertTrue(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '1')
-        self.assertIn('<font color="orange">Unknown</font>', r.joined())
-        self.assertNotIn('<font color="orange">Missing</font>', r.joined())
+        self.assertIn('<font color="red">Unknown</font>', r.joined())
+        self.assertNotIn('<font color="red">Missing</font>', r.joined())
 
     def test_deviation_html_metachars_are_sanitized(self) -> None:
         ## A hardening FAILURE must never be renderable as a green OK: the
@@ -183,7 +183,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         ## text), not be dropped: a lost DEVIATION line would fall back to a
         ## bare "Unknown" and silently hide the hardening failure. The
         ## injected mountpoint strips to '/mnt/OK'.
-        self.assertIn('<font color="orange">Missing</font>', emitted)
+        self.assertIn('<font color="red">Missing</font>', emitted)
         self.assertIn("/mnt/OK", emitted)
 
     def test_audit_runs_via_leaprun_not_in_process(self) -> None:
@@ -205,7 +205,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         ## the message -- a warn-but-exit-0 regression would hide the failure.
         self.assertEqual(r.exit_code, '1')
         self.assertIn('/boot', r.joined())
-        self.assertIn('<font color="orange">Missing</font>', r.joined())
+        self.assertIn('<font color="red">Missing</font>', r.joined())
         ## A direct in-process audit would surface the remount-secure STUB-ERROR
         ## instead; its absence confirms the audit came from leaprun.
         self.assertNotIn('STUB-ERROR', r.joined())
@@ -229,7 +229,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
                     self.assertTrue(r.has_severity('warning'))
                     self.assertEqual(r.exit_code, '1')
                     self.assertIn(
-                        '<font color="orange">%s</font> (security level %d)'
+                        '<font color="red">%s</font> (security level %d)'
                         % ('Partial' if level else 'Disabled', level), r.joined())
 
     def _level(self, machine: str, level: int):
@@ -280,7 +280,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         r = run_check_scenario(self.check(self.FILE), 'check_mount_options',
                                env_setup='verbose=0\nci=false\nSTUB_LEVEL=fail', stubs=CLEAN_STUB)
         self.assertIn('Mount Options Security Level</a>', r.joined())
-        self.assertIn('<font color="orange">Unknown</font>', r.joined())
+        self.assertIn('<font color="red">Unknown</font>', r.joined())
         self.assertIn('privleapd.service', r.joined())
         self.assertTrue(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '1')

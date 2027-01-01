@@ -232,15 +232,15 @@ class TestUserSysmaintSplitScenarios(ScenarioTestBase):
             env_setup='booted_in_sysmaint_session=false',
             stubs='leaprun() { return 0; }')
         joined = r.joined()
-        self.assertIn('>Installed<', joined)
-        self.assertNotIn('>Not installed<', joined)
+        self.assertIn('>Yes<', joined)
+        self.assertNotIn('>No<', joined)
 
     def test_absent_reports_not_installed(self) -> None:
         r = run_check_scenario(
             self.check(self.FILE), 'check_user_sysmaint_split',
             env_setup='booted_in_sysmaint_session=false',
             stubs='leaprun() { return 1; }')
-        self.assertIn('>Not installed<', r.joined())
+        self.assertIn('>No<', r.joined())
 
     def test_boot_mode_reports_user_session(self) -> None:
         r = run_check_scenario(

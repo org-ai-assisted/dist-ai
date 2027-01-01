@@ -26,9 +26,9 @@ Locked here:
   * confined: a MISSING path, or leaprun unavailable, returns indeterminate (exit 1) so
     the caller reports a problem rather than a false pass/fail.
   * unconfined: a direct stat is used (no namespace to distort it).
-  * end-to-end: check_su_access reports "Locked down" under confinement when the trusted
+  * end-to-end: check_su_access reports "Restricted" under confinement when the trusted
     facts say /usr/bin/su is 744 root:root, DESPITE a direct stat showing nobody -- the
-    old direct-stat code reported "Not locked down" here, so this fails on the old code.
+    old direct-stat code reported "Unrestricted" here, so this fails on the old code.
 
 leaprun is the only external stubbed (the privleap socket client); systemcheck_stat_critical
 and the check are the REAL fragments, sourced via run_check_scenario (which sources
@@ -145,14 +145,14 @@ class TestCheckSuAccessUnderConfinement(TrustedPathFactsBase):
         ## locked down"; the trusted-facts code reports "Locked down".
         r = self._su_access(LEAPRUN_SU_ROOT + STAT_REMAPPED, hardened=True)
         joined = ' '.join(m for _, _, m in r.records)
-        self.assertIn('Locked down', joined)
-        self.assertNotIn('Not locked down', joined)
+        self.assertIn('>Restricted<', joined)
+        self.assertNotIn('>Unrestricted<', joined)
 
     def test_not_locked_down_when_facts_show_nonroot(self) -> None:
         ## The facts drive the verdict: a non-root / setuid su is reported open.
         r = self._su_access(LEAPRUN_SU_NONROOT + STAT_REMAPPED, hardened=True)
         joined = ' '.join(m for _, _, m in r.records)
-        self.assertIn('Not locked down', joined)
+        self.assertIn('>Unrestricted<', joined)
 
 
 if __name__ == '__main__':

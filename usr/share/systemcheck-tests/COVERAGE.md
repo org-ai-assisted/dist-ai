@@ -43,12 +43,12 @@ suites, strict skip policy) with:
 | check_hostname              | yes | -   | yes | all-ok / all-wrong / single-field-wrong / machine-skip |
 | check_meta_packages         | yes | yes | -   | |
 | check_unwanted_packages     | yes | yes | -   | + name patterns |
-| check_user_sysmaint_split   | yes | -   | -   | Installed / Not installed + USER/SYSMAINT session |
+| check_user_sysmaint_split   | yes | -   | -   | Yes / No + USER/SYSMAINT session |
 | check_grub_security         | yes | yes | -   | isolated: Enabled/Disabled + qubes/VM skip |
 | check_full_disk_encryption  | yes | -   | -   | isolated: Enabled/Partial/Disabled via fake crypt-check |
 | check_tirdad_module         | yes | yes | -   | isolated: loaded / missing-fails / qubes-benign |
 | check_apparmor              | yes | -   | yes | isolated: enforcing-OK / not-confining-fails (fake disallowed-test) |
-| check_secure_boot           | yes | -   | -   | isolated: Unavailable/Enabled/Disabled/Unknown + mokutil line |
+| check_secure_boot           | yes | yes | -   | isolated: Unavailable/Enabled/Disabled/Unknown + mokutil line |
 | check_tor_config            | yes | -   | yes | isolated (gateway marker): valid / invalid |
 | check_tor_running           | yes | -   | yes | isolated: running / not-running + templatevm skip |
 | check_tor_enabled           | yes | yes | -   | isolated: enabled / disabled + templatevm skip |

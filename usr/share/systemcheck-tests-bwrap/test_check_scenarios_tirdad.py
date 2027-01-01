@@ -85,15 +85,22 @@ class TestTirdadModuleScenarios(ScenarioTestBase):
         r = self._run(LSMOD_UNLOADED, verbose=0)
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
-        self.assertIn('>Disabled<', r.joined())
+        self.assertIn('<font color="red">Disabled</font>', r.joined())
         self.assertEqual(r.exit_code, '1')
 
     def test_disabled_critical_reported_when_verbose(self) -> None:
         r = self._run(LSMOD_UNLOADED, verbose=1)
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
-        self.assertIn('>Disabled<', r.joined())
+        self.assertIn('<font color="red">Disabled</font>', r.joined())
         self.assertEqual(r.exit_code, '1')
+
+    def test_disabled_benign_is_an_orange_info(self) -> None:
+        r = self._run(LSMOD_UNLOADED, verbose=1, intel_amd='false')
+        self.assertTrue(r.has_severity('info'))
+        self.assertFalse(r.has_severity('warning'))
+        self.assertIn('<font color="orange">Disabled</font>', r.joined())
+        self.assertEqual(r.exit_code, '0')
 
 
 if __name__ == '__main__':
