@@ -869,7 +869,8 @@ main() {
    ## 3. VERIFY (root): read the guest's own end-of-boot verdict off the serial log (systemcheck +
    ## remount-secure + pam_namespace) -> evidence file published as the step stdout.
    verify_rc=0
-   qubes_verdict_verify "${serial_log}" > "${evidence}" 2>&1 || verify_rc=$?
+   printf '%s\n' "template: $(basename -- "${rpm}")" > "${evidence}"
+   qubes_verdict_verify "${serial_log}" >> "${evidence}" 2>&1 || verify_rc=$?
 
    rc="$(qit_rc_worst "${boot_rc}" "${verify_rc}")"
 

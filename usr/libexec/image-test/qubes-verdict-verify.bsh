@@ -142,6 +142,9 @@ qubes_verdict_verify() {
 qubes_verdict_evaluate() {
    local serial_log="$1" line sc rs fu rc=0
    printf '%s\n' "== standalone boot verdict (in-guest systemcheck via serial): ${serial_log} =="
+   ## The report is published: say what it does not prove.
+   printf '%s\n' "scope: the template booted alone in a VM, without a Qubes host and without network"
+   printf '%s\n' "scope: systemcheck parts not run: ${QUBES_INGEST_VERDICT_SKIP_CHECKS:-unknown}"
    line="$(qubes_verdict_line "${serial_log}")"
    if [ -z "${line}" ]; then
       printf '%s\n' "FAIL: no ${QUBES_VERDICT_SENTINEL} sentinel on the serial console -- the guest never reached the end-of-boot verdict (boot hung before multi-user.target, or the verdict oneshot did not run)."
@@ -213,7 +216,7 @@ qubes_verdict_evaluate() {
          printf '%s\n' "FAIL: failed systemd unit(s) not in the host allowlist:${bad} (reported: ${fu})"
          rc=1
       else
-         printf '%s\n' "PASS: only host-allowlisted units failed (${fu})"
+         printf '%s\n' "PASS: only units that need a Qubes host or network failed (${fu})"
       fi
    fi
    return "${rc}"

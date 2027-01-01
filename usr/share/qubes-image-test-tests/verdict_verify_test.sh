@@ -179,8 +179,15 @@ assert "verify: remount-secure skipped (condition did not hold) -> rc 1" test "$
 FUALLOW="${work}/fu-allow.log"
 make_serial "${FUALLOW}" 'systemcheck=0 remount_secure=ok failed_units=tor@default.service'
 assert "verify: only an allowlisted failed unit -> rc 0" qubes_verdict_verify "${FUALLOW}"
-assert "verify: an allowlisted-only failure is reported as host-allowlisted" \
-   grep --quiet -- 'only host-allowlisted units failed' <(qubes_verdict_verify "${FUALLOW}" 2>&1 || true)
+assert "verify: an allowlisted-only failure is reported as needing a Qubes host or network" \
+   grep --quiet -- 'only units that need a Qubes host or network failed' <(qubes_verdict_verify "${FUALLOW}" 2>&1 || true)
+
+## The report is published, so a PASS must say what it does not prove.
+assert "verify: a PASS names the missing Qubes host and network" \
+   grep --quiet -- '^scope: .*without a Qubes host and without network$' <(qubes_verdict_verify "${FUALLOW}" 2>&1 || true)
+assert "verify: a PASS lists the checks that were not run" \
+   grep --quiet --line-regexp -- 'scope: systemcheck parts not run: check_a check_b' \
+   <(QUBES_INGEST_VERDICT_SKIP_CHECKS='check_a check_b' qubes_verdict_verify "${FUALLOW}" 2>&1 || true)
 
 ## a NON-allowlisted failed unit reds the verdict INDEPENDENT of systemcheck=0 -- the whole #31 point.
 FUBAD="${work}/fu-bad.log"
