@@ -16,8 +16,8 @@
 ## This regenerates the standalone from the pinned helper-scripts checkout (the
 ## generator emits canonical /usr/libexec markers, so the output is byte-reproducible)
 ## and asserts it is byte-identical to the committed file. A diff means the standalone
-## must be regenerated (PROHIBITED_TARGETS_GUARD_ALLOW=1 build-dist-installer-cli) and
-## recommitted. No root, no network.
+## must be regenerated with build-dist-installer-cli and recommitted. No root, no
+## network.
 ##
 ## Exit: 0 pass | 1 fail. A missing subject, helper-scripts, shellcheck or git is
 ## FATAL (exit 1), never a silent skip.
@@ -128,7 +128,7 @@ fi
 
 printf '%s\n' "FAIL: dist-installer-cli-standalone has DRIFTED from the pinned helper-scripts." >&2
 printf '%s\n' "Regenerate + recommit it:" >&2
-printf '%s\n' "  PROHIBITED_TARGETS_GUARD_ALLOW=1 build-dist-installer-cli   # inside the usability-misc checkout" >&2
+printf '%s\n' "  HELPER_SCRIPTS_PATH='$(realpath -- "${helper_scripts_path}")' '$(realpath -- "${generator}")'" >&2
 printf '%s\n' "committed (<) vs regenerated (>):" >&2
 head --lines=200 -- "${work}/drift.diff" >&2
 printf '%s\n' ""
