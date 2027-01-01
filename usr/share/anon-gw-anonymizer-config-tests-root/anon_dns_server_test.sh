@@ -132,7 +132,7 @@ run_anon_dns() {
    ## this test's deliberately closed PATH (which keeps the 'absent' qubesdb-read
    ## case genuine).
    bwrap --dev-bind / / \
-      --bind "${helpers}" /usr/libexec/helper-scripts \
+      --bind "${helpers}" "$(readlink --canonicalize -- /usr/libexec/helper-scripts)" \
       --bind "${etc}" /etc \
       -- env --unset=HELPER_SCRIPTS_PATH PATH="${bin}" ${env_spec} timeout 20 bash "${subject}" 2>&1 \
       | grep --invert-match --extended-regexp -- '^\++ ' || true

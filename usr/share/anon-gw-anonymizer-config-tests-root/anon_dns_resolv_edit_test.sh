@@ -101,7 +101,7 @@ run_anon_dns() {
    ## at the real checkout, whose real as_root re-execs under sudo -- taking the
    ## run out of bwrap and leaving resolv.conf unedited.
    bwrap --dev-bind / / \
-      --bind "${stubs}" /usr/libexec/helper-scripts \
+      --bind "${stubs}" "$(readlink --canonicalize -- /usr/libexec/helper-scripts)" \
       --bind "${etc_dir}" /etc \
       -- env --unset=HELPER_SCRIPTS_PATH PATH="${bin_stubs}:/usr/bin:/bin" ${env_spec} \
       timeout 20 bash "${subject}" "$@" >"${work_dir}/out" 2>&1 || status=$?

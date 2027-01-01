@@ -125,7 +125,7 @@ run_tor_config_sane() {
 
    status=0
    bwrap --dev-bind / / \
-      --bind "${helpers}" /usr/libexec/helper-scripts \
+      --bind "${helpers}" "$(readlink --canonicalize -- /usr/libexec/helper-scripts)" \
       --bind "${agac}" /usr/libexec/anon-gw-anonymizer-config \
       --bind "${qubes_lib}" /usr/lib/qubes-whonix \
       --bind "${systemd_dir}" /usr/lib/systemd \
