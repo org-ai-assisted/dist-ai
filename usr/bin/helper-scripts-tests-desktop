@@ -27,12 +27,12 @@ export LC_ALL=C
 tests_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")/../share/helper-scripts-tests-desktop"
 vm=''
 role=''
+if [ "$*" = '--qubes' ]; then
+  bash -- "${tests_dir}/gsudo_qubes_test.sh"
+  exit 0
+fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --qubes)
-      bash -- "${tests_dir}/gsudo_qubes_test.sh"
-      exit 0
-      ;;
     --vm)
       vm="$2"
       shift 2
@@ -42,7 +42,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     *)
-      printf '%s\n' "${0##*/}: ERROR: unknown argument: '$1'" >&2
+      printf '%s\n' "${0##*/}: ERROR: unknown argument, or '--qubes' with others: '$1'" >&2
       exit 64
       ;;
   esac

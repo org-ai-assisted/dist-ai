@@ -167,7 +167,7 @@ no_socket_left() {
 root_has_no_x_access() {
   local permissions
   permissions="$(xhost)" || return 1
-  [[ "${permissions}" != *localuser:root* ]]
+  [[ "${permissions}" == 'access control enabled'* && "${permissions}" != *localuser:root* ]]
 }
 
 # shellcheck disable=SC2317  # reached only via the EXIT trap

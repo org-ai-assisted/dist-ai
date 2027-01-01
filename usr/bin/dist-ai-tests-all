@@ -2037,7 +2037,7 @@ run_suite() {
       local -a inherited=()
       while read -r name; do
          case "${name}" in
-            TMPDIR|TMP|*_REPO)
+            TMPDIR|TMP|HELPER_SCRIPTS_PATH|*_REPO|*_BIN)
                inherited+=( "${name}=${!name}" )
                ;;
          esac

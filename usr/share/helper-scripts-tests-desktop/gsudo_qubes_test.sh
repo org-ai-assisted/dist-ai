@@ -65,7 +65,7 @@ root_permitted() {
 root_not_permitted() {
   local permissions
   permissions="$(xhost)" || return 1
-  [[ "${permissions}" != *localuser:root* ]]
+  [[ "${permissions}" == 'access control enabled'* && "${permissions}" != *localuser:root* ]]
 }
 
 ## Usage: window_opens NAME_PATTERN
@@ -87,7 +87,8 @@ window_user() {
 }
 
 check 'root has no permission before' root_not_permitted
-gsudo-x yad --title="${title}" --text=test > "${work_dir}/gsudo-x" 2>&1 < /dev/null &
+## 'timeout' here and below: without a window, nothing else ends the program.
+gsudo-x timeout 20 yad --title="${title}" --text=test > "${work_dir}/gsudo-x" 2>&1 < /dev/null &
 launcher_pid="$!"
 check 'gsudo-x: a window opens' window_opens "^${title}\$"
 check_eq "$(window_user)" 'root' 'gsudo-x: the program runs as root'
@@ -113,7 +114,8 @@ opens_tor_folder() {
   check "${description}: the folder opens" window_opens '^tor$'
   check_eq "$(window_user)" 'root' "${description}: the file manager runs as root"
   end_window
-  ## lxqt-sudo can show a message about the ended program and wait.
+  ## lxqt-sudo can show a message about the ended program and wait. Tor Data starts it as a child.
+  pkill --parent "${launcher_pid}" --exact lxqt-sudo || true
   kill -- "${launcher_pid}" 2>/dev/null || true
   wait "${launcher_pid}" || true
   check "${description}: the window closes" wait_until not xdotool search --onlyvisible --name '^tor$'
@@ -122,8 +124,8 @@ opens_tor_folder() {
 opens_tor_folder 'Tor Data' bash -- "${tor_data}"
 ## The file manager of the Whonix images. The one that xdg-open selects is that of this qube.
 opens_tor_folder 'Tor Data with pcmanfm-qt' \
-  lxqt-sudo env XDG_CURRENT_DESKTOP=X-Generic pcmanfm-qt /var/lib/tor
-opens_tor_folder 'gsudo-x with pcmanfm-qt' gsudo-x pcmanfm-qt /var/lib/tor
+  lxqt-sudo env XDG_CURRENT_DESKTOP=X-Generic timeout 20 pcmanfm-qt /var/lib/tor
+opens_tor_folder 'gsudo-x with pcmanfm-qt' gsudo-x timeout 20 pcmanfm-qt /var/lib/tor
 check 'root has no permission at the end' wait_until root_not_permitted
 
 finish

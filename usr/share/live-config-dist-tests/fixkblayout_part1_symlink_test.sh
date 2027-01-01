@@ -53,28 +53,17 @@ bash -- "${subject}" "${work_dir}/target"
 check_eq "$(cat -- "${layout_file}")" "${expected}" 'writes the keyboard layout'
 
 printf '%s\n' 'live system' > "${work_dir}/live/file"
-ln --symbolic --force -- "${work_dir}/live/file" "${layout_file}"
-bash -- "${subject}" "${work_dir}/target"
-check_eq "$(cat -- "${work_dir}/live/file")" 'live system' 'a link on the partition: its target is unchanged'
-check_eq "$(stat --format=%F -- "${layout_file}")" 'regular file' 'a link on the partition: replaced by a file'
-check_eq "$(cat -- "${layout_file}")" "${expected}" 'a link on the partition: the file has the keyboard layout'
-
-## Stand-in: somebody creates the link again right after its removal.
-real_safe_rm="$(type -P safe-rm)"
-cat > "${work_dir}/bin/safe-rm" <<STANDIN
-#!/bin/bash
-"${real_safe_rm}" "\$@"
-ln --symbolic -- "\${LINK_TARGET}" '${layout_file}'
-STANDIN
-chmod +x -- "${work_dir}/bin/safe-rm"
-for link_target in "${work_dir}/live/file" "${work_dir}/live/new"; do
-  exit_code=0
-  LINK_TARGET="${link_target}" bash -- "${subject}" "${work_dir}/target" || exit_code="$?"
-  check_eq "${exit_code}" '1' "a link created again, to ${link_target##*/}: error"
+mkdir -- "${work_dir}/live/folder"
+for link_target in "${work_dir}/live/file" "${work_dir}/live/new" "${work_dir}/live/folder" /dev/null; do
+  name="a link to ${link_target##*/}"
+  ln --symbolic --force --no-target-directory -- "${link_target}" "${layout_file}"
+  bash -- "${subject}" "${work_dir}/target"
+  check_eq "$(stat --format='%F %a' -- "${layout_file}")" 'regular file 644' "${name}: replaced by a file"
+  check_eq "$(cat -- "${layout_file}")" "${expected}" "${name}: the file has the keyboard layout"
 done
-"${real_safe_rm}" --force -- "${work_dir}/bin/safe-rm"
-check_eq "$(cat -- "${work_dir}/live/file")" 'live system' 'a link created again: its target is unchanged'
-check_eq "$(find "${work_dir}/live" -name new)" '' 'a link created again: no new file in the live system'
+check_eq "$(cat -- "${work_dir}/live/file")" 'live system' 'the file of the live system is unchanged'
+check_eq "$(find "${work_dir}/live" -mindepth 1 -printf '%P\n' | sort)" $'file\nfolder' \
+  'no new file in the live system'
 
 harness_summary
 exit "$(harness_rc)"

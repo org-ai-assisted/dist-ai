@@ -54,6 +54,7 @@ printf '%s\n' '#!/bin/bash' \
 printf '%s\n' '#!/bin/bash' \
    'echo "sudo=${VIA_SUDO:-no} lane=${DIST_AI_ROOT_LANE:-} wired=${WIRED:-} path=${PATH}"' \
    'echo "tmp=${TMPDIR:-},${TMP:-} inherited=${INHERITED_REPO:-} both=${BOTH_REPO:-}"' \
+   'echo "helpers=${HELPER_SCRIPTS_PATH:-} program=${INHERITED_BIN:-}"' \
    > "${mydir}/demo-tests-root"
 cp -- "${mydir}/demo-tests-root" "${mydir}/demo-tests"
 chmod 0755 -- "${work}/bin/id" "${work}/bin/sudo" "${mydir}/demo-tests-root" "${mydir}/demo-tests"
@@ -66,6 +67,7 @@ skip_is_fatal() { return 1; }
 wire() { wire_env=( WIRED=yes "PATH=/wired/bin:/usr/bin:/bin" BOTH_REPO=/wired ); }
 ## wire() leaves some checkouts to the caller, and use_exec_tmpdir sets the folder for programs.
 export TMPDIR="${work}" TMP="${work}" INHERITED_REPO='/with space' BOTH_REPO='/caller'
+export HELPER_SCRIPTS_PATH='/helpers' INHERITED_BIN='/program'
 # shellcheck disable=SC2034  # used by run_suite
 declare -A suite_elapsed_map
 # shellcheck disable=SC2034  # used by run_suite
@@ -89,7 +91,8 @@ check() {
    fi
 }
 
-environment="tmp=${work},${work} inherited=/with space both=/wired"
+environment="tmp=${work},${work} inherited=/with space both=/wired
+helpers=/helpers program=/program"
 plain="sudo=no lane= wired=yes path=/wired/bin:/usr/bin:/bin
 ${environment}"
 check 'root suite, user, sandbox: with sudo, keeps the environment, has sbin' 1000 1 demo-tests-root \
