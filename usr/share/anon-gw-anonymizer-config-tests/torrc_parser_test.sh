@@ -261,6 +261,13 @@ printf '%s\n' 'SocksPort 1' | tee -- "${include_dir}/relative/-L/inside.conf" "$
 include_output="$(cd -- "${include_dir}/relative" && run_parser -L)"
 check_include "a folder name starting with '-' is read" yes './-L/inside.conf'
 check_include 'the current folder is not read instead' no 'outside.conf'
+## Names that 'find' would read as an operator.
+for folder_name in '!' '('; do
+   mkdir -- "${include_dir}/relative/${folder_name}"
+   printf '%s\n' 'SocksPort 1' > "${include_dir}/relative/${folder_name}/inside.conf"
+   include_output="$(cd -- "${include_dir}/relative" && run_parser "${folder_name}")"
+   check_include "a folder with the name '${folder_name}' is read" yes "parsing file ./${folder_name}/inside.conf"
+done
 
 printf '%s\n' ""
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"
