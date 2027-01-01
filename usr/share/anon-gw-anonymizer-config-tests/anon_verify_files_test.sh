@@ -45,20 +45,26 @@ check() {
   fi
 }
 
-printf '%s\n' '#!/bin/bash' 'exit 0' > "${work_dir}/leaprun"
-chmod +x -- "${work_dir}/leaprun"
+## Not a file: with a 'noexec' /tmp, bash would use an installed leaprun instead.
+# shellcheck disable=SC2317  # called by anon-verify
+leaprun() {
+  printf '%s\n' 'stand-in for leaprun'
+}
+export -f leaprun
 
 tor_command="$(grep --after-context=1 --fixed-strings -- '[action:anonymizer-tor-verify-config]' "${privleap_conf}")"
 mkdir -- "${work_dir}/tmp"
-report="$(TMPDIR="${work_dir}/tmp" PATH="${work_dir}:${PATH}" timeout --kill-after=5 60 "${usr_dir}/bin/anon-verify" 2>&1)" || true
+report="$(TMPDIR="${work_dir}/tmp" timeout --kill-after=5 60 "${usr_dir}/bin/anon-verify" --verbose 2>&1)" || true
+check 'the stand-in for leaprun is used' "${report}" 'stand-in for leaprun'
 check 'the report is complete' "${report}" 'files are used as Tor configuration files'
 check 'no copy of the configuration is left behind' "files: $(find "${work_dir}/tmp" -type f | wc --lines)." 'files: 0.'
 for option in --defaults-torrc -f; do
   file="${tor_command#* "${option}" }"
   file="${file%% *}"
   check "the command of Tor has ${option}" "${file}" '/'
-  ## Where Tor is not installed, the report has the name in an error message.
-  check "anon-verify reads the file of ${option}" "${report}" "${file}"
+  ## Where Tor is not installed, the report has the name in an error message, in quotes.
+  ## The whole name: other files of Tor have names that start the same.
+  check "anon-verify reads the file of ${option}" "${report//\'/ }" " ${file}"$'\n'
 done
 
 mkdir -- "${work_dir}/conf"
