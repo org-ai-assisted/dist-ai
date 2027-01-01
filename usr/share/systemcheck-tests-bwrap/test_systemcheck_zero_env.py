@@ -175,5 +175,32 @@ class TestForcedFallbackReexec(unittest.TestCase):
             f'preset env marker reached the orchestrator unconfined:\n{out}')
 
 
+class TestSingleInstance(unittest.TestCase):
+    """The checks of the autostart unit run although the user has another
+    systemcheck open. Otherwise the unit fails, its warnings are lost, and the
+    other systemcheck reports the failed unit."""
+
+    def _run_while_locked(self, lock_name: str, args: list):
+        return exec_launcher_forced_fallback(
+            ['--allow-unconfined', *args],
+            wrapper=['/usr/libexec/helper-scripts/lockfile.sh', lock_name, '--'])
+
+    def test_second_instance_is_refused(self) -> None:
+        for lock_name, args in (
+                ('/usr/bin/systemcheck', ['--verbose']),
+                ('systemcheck-autostart', ['--autostart'])):
+            with self.subTest(lock_name=lock_name):
+                proc = self._run_while_locked(lock_name, args)
+                out = proc.stdout + proc.stderr
+                self.assertEqual(proc.returncode, 75, out)
+                self.assertNotIn(LAUNCHER_ORCH_SENTINEL, out)
+
+    def test_autostart_runs_beside_another_instance(self) -> None:
+        proc = self._run_while_locked('/usr/bin/systemcheck', ['--autostart'])
+        out = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertIn(f'{LAUNCHER_ORCH_SENTINEL} args=[--autostart]', out)
+
+
 if __name__ == '__main__':
     unittest.main()

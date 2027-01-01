@@ -53,5 +53,15 @@ check_root "${work_dir}" tree "${work_dir}/tree"
 check_root "${work_dir}" link "${work_dir}/link"
 check_root "${work_dir}/link" . "${work_dir}/link"
 
+## '..' after a symlink is the parent of its target, also if the parent of the
+## symlink has a directory of the same name.
+mkdir --parents -- "${work_dir}/far/sub" "${work_dir}/far/only-far" \
+  "${work_dir}/far/both" "${work_dir}/both"
+ln --symbolic -- far/sub "${work_dir}/jump"
+far="$(realpath -- "${work_dir}/far")"
+check_root "${work_dir}" jump/../both "${far}/both"
+check_root "${work_dir}" jump/../only-far "${far}/only-far"
+check_root / "${work_dir}/jump/../both" "${far}/both"
+
 printf '%s\n' "relative_root_test: ${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" = 0 ]

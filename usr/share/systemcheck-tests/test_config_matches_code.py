@@ -14,20 +14,16 @@ Static checks that systemcheck's configuration files agree with its code:
   * sudoers contains only the rules that something uses;
   * the AppArmor profile allows the files that the checks read;
   * the journal ignore list hides only the known messages;
-  * the autostart unit accepts the exit status of a busy lock;
   * the installed man page documents every option of its source.
 """
 
 import os
 import re
 import shlex
-import subprocess
-import tempfile
 import unittest
 
 from systemcheck_testlib import (
     SystemcheckTestBase,
-    has_bsh,
     read,
     run_sourced,
 )
@@ -187,28 +183,6 @@ class TestJournalIgnoreList(ConfigTestBase):
                 'example[1]: error: Failed to connect to bus: No such file'):
             with self.subTest(line=line):
                 self.assertFalse(self._ignored(line))
-
-
-class TestAutostartUnit(ConfigTestBase):
-    def test_busy_lock_is_no_unit_failure(self) -> None:
-        """A systemcheck that the user started first holds the lock. It would
-        report the autostart unit as failed."""
-        lockfile = os.path.join(os.path.dirname(has_bsh()), 'lockfile.sh')
-        env = {key: value for key, value in os.environ.items()
-               if key not in ('LOCK_NAME', 'FLOCKER')}
-        with tempfile.TemporaryDirectory() as runtime_dir:
-            env['XDG_RUNTIME_DIR'] = runtime_dir
-            busy = subprocess.run(
-                [lockfile, 'key', '--',
-                 ## FLOCKER marks a process that holds the lock itself.
-                 'env', '--unset=FLOCKER', lockfile, 'key', '--', 'true'],
-                env=env,
-                capture_output=True, text=True, timeout=60, check=False)
-        self.assertIn('another instance is already running', busy.stderr)
-        unit = self.repo_file(
-            'usr/lib/systemd/user/systemcheck-autostart.service')
-        accepted = re.findall(r'^SuccessExitStatus=(.*)$', unit, re.MULTILINE)
-        self.assertIn(str(busy.returncode), ' '.join(accepted).split())
 
 
 if __name__ == '__main__':

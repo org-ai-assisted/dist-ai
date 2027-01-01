@@ -616,7 +616,8 @@ LAUNCHER_ORCH_SENTINEL = 'SYSTEMCHECK-ORCH-REACHED'
 
 
 def exec_launcher_forced_fallback(args, timeout: int = 150,
-                                  extra_env: "dict | None" = None):
+                                  extra_env: "dict | None" = None,
+                                  wrapper: "list[str] | None" = None):
     """EXECUTE the real launcher on the UNCONFINABLE path, end to end THROUGH the
     lockfile.sh self-lock re-exec, with a STUB orchestrator so a test can prove the
     run reached it (and with which args).
@@ -624,6 +625,8 @@ def exec_launcher_forced_fallback(args, timeout: int = 150,
     extra_env overlays extra variables on the minimal env (e.g. an inherited FLOCKER
     from an outer flock/lockfile.sh user, or a caller-preset SYSTEMCHECK_ALLOW_UNCONFINED)
     so a test can assert the authorization rides argv, not the environment.
+
+    wrapper is a command that runs the launcher, e.g. one that holds a lock meanwhile.
 
     exec_launcher_clean_env's `env -i` wipes every setenv, so lockfile.sh has no
     XDG_RUNTIME_DIR and aborts creating its lock dir BEFORE the `exec env FLOCKER=...`
@@ -683,7 +686,8 @@ def exec_launcher_forced_fallback(args, timeout: int = 150,
         ]
         for key, val in (extra_env or {}).items():
             env_assignments.append(f'{key}={val}')
-        cmd += ['/usr/bin/env', '-i', *env_assignments, '/usr/bin/systemcheck', *args]
+        cmd += ['/usr/bin/env', '-i', *env_assignments, *(wrapper or []),
+                '/usr/bin/systemcheck', *args]
         return _run_capture(cmd, timeout=timeout)
 
 

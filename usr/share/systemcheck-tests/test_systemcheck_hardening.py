@@ -98,8 +98,7 @@ def _apparmor_rule_lines() -> list:
 ## systemd [Service] keys that are NOT hardening (lifecycle/metadata). The drop-in
 ## holds only hardening, but keeping this set makes the reader robust if a lifecycle
 ## key ever shares the file; every other [Service] directive is a hardening property.
-_NON_HARDENING_KEYS = {'Type', 'ExecStart', 'RemainAfterExit',
-                       'SuccessExitStatus', 'Description',
+_NON_HARDENING_KEYS = {'Type', 'ExecStart', 'RemainAfterExit', 'Description',
                        'Environment', 'IgnoreSIGPIPE'}
 
 

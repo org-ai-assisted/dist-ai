@@ -2424,8 +2424,14 @@ fi
 ## Suites change the directory: a relative path would name nothing there. Symlinks stay, since
 ## pkg_dir() looks for a sibling of component_root.
 absolute_dir() {
-   CDPATH='' cd -- "$1"
-   pwd
+   local logical
+   logical="$( CDPATH='' cd -- "$1" && pwd )"
+   ## 'cd' drops '..' together with a symlink before it, which can name another directory.
+   if [ "${logical}" -ef "$1" ]; then
+      printf '%s\n' "${logical}"
+   else
+      realpath -- "$1"
+   fi
 }
 [ -z "${repo_root}" ] || repo_root="$( absolute_dir "${repo_root}" )"
 [ -z "${component_root}" ] || component_root="$( absolute_dir "${component_root}" )"
