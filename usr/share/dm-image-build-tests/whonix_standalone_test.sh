@@ -88,6 +88,9 @@ check_standalone true --flavor 'whonix-workstation-lxqt kicksecure-lxqt' --targe
 check_standalone true --flavor 'whonix-gateway-cli whonix-workstation-lxqt' --target virtualbox
 check_standalone true --flavor 'whonix-gateway-lxqt whonix-workstation-lxqt whonix-gateway-cli' --target virtualbox
 check_standalone true --flavor 'whonix-workstation-lxqt whonix-gateway-lxqt' --target virtualbox
+## A file name in the checkout must not complete the pair.
+true > "${fakedir}/whonix-workstation-lxqt"
+check_standalone true --flavor 'whonix-gateway-lxqt whonix-workstation-*' --target virtualbox
 
 ## An inherited value must not reach these builds.
 export dist_build_standalone=true

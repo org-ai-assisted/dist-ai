@@ -707,8 +707,10 @@ main() {
                ;;
          esac
       done
-      # shellcheck disable=SC2086  ## a space-separated list of flavor names
-      if [ "${vm_target}" = "true" ] && ! whonix_flavors_paired ${flavor}; then
+      ## A space-separated list. 'read' splits it without pathname expansion.
+      local -a flavor_items=()
+      read -r -a flavor_items <<< "${flavor}"
+      if [ "${vm_target}" = "true" ] && ! whonix_flavors_paired "${flavor_items[@]}"; then
          dist_build_standalone=true
       fi
    fi
