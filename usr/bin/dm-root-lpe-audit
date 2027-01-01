@@ -315,32 +315,51 @@ def _func_called(tree, name):
 SUDO_ESCALATION_RE = re.compile(r"\bSUDO_TO_ROOT\b")
 
 
-## The spellings of "this script" as the command that sudo runs.
+## The spellings of "this script", without double quotes around them.
 SELF_WORDS = frozenset((
-    "$0", '"$0"', '"${0}"', '"$BASH_SOURCE"', '"${BASH_SOURCE}"',
-    '"${BASH_SOURCE[0]}"'))
+    "$0", "${0}", "$BASH_SOURCE", "${BASH_SOURCE}", "${BASH_SOURCE[0]}"))
+
+## '-u' as an option of its own, in a cluster ('-nu NAME') or with the name attached.
+SUDO_USER_OPTION_RE = re.compile(r"(?:-[AbEHknPS]*u|--user(?:=|$))(.*)", re.DOTALL)
+ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
 def _restarts_itself_as_root(tree, source):
     """True if the script runs itself with sudo ('sudo -- "$0" "$@"', also behind
     'exec'): what follows runs as root. 'sudo --user=NAME "$0"' switches to another
-    account instead. Only the spellings in SELF_WORDS count."""
+    account instead. A plain match, not a model of sudo: options from an array are
+    unknown, and abbreviated long options and 'exec -a NAME' are not recognized."""
     for call in bash_ast.call_exprs(tree):
+        words = bash_ast.args(call)
         if bash_ast.command_basename(call) == "exec":
-            call = {**call, "Args": bash_ast.args(call)[1:]}
+            words = words[1:]
+            while words and (bash_ast.word_string(words[0]) or "").startswith("-"):
+                words = words[1:]
+        ## An array of options does not end the options.
+        call = {**call, "Args": [
+            word for word in words
+            if "[@]}" not in bash_ast.word_source(word, source)]}
         if bash_ast.command_basename(call) != "sudo":
             continue
         account = "root"
         expect_account = False
-        for kind, _word, text in bash_ast.command_tokens(
+        for kind, word, text in bash_ast.command_tokens(
                 call, source, SUDO_VALUE_SHORT, SUDO_VALUE_LONG):
-            if kind == "value" and expect_account:
-                account = text
-            expect_account = kind == "opt" and text in ("-u", "--user")
-            if kind == "opt" and text.startswith("--user="):
-                account = text[len("--user="):]
-            if kind == "operand" and text in SELF_WORDS and account == "root":
-                return True
+            if kind == "value":
+                if expect_account:
+                    account = text
+                expect_account = False
+            elif kind == "opt":
+                match = SUDO_USER_OPTION_RE.fullmatch(text)
+                if match:
+                    account = match.group(1)
+                    expect_account = not account
+            elif text != "--" and not ASSIGNMENT_RE.match(text):
+                ## The command. Its arguments do not matter.
+                program = bash_ast.word_source(word, source).strip('"')
+                if program in SELF_WORDS and account in ("root", "#0"):
+                    return True
+                break
     return False
 
 

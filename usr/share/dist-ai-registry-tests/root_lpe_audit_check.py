@@ -48,6 +48,7 @@ EXPECTED = [
     ("vuln-text-both", "home-recursive-write", "HIGH"),          ## separate refusal beside a root gate
     ("vuln-selfsudo", "home-recursive-write", "MEDIUM"),         ## sudo ... -- "$0" "$@"
     ("vuln-exec-selfsudo", "home-recursive-write", "MEDIUM"),    ## exec sudo --user root "${BASH_SOURCE[0]}"
+    ("vuln-number-selfsudo", "home-recursive-write", "MEDIUM"),  ## exec -- sudo -u '#0' ${BASH_SOURCE[0]}
     ("vuln-hop-source", "home-recursive-write", "MEDIUM"),       ## source "${BASE:-}"/usr/...
     ("vuln-hop-env", "home-recursive-write", "MEDIUM"),          ## env ... "${BASE:-}/usr/..."
 ]

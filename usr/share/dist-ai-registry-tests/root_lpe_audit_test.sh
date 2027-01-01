@@ -362,7 +362,36 @@ write 'packages/kicksecure/targetpkg/usr/bin/vuln-exec-selfsudo' <<'EOF'
 chown --recursive root:root "/home/$1/execselfsudo"
 EOF
 
+## VULN: root by number, and an option of exec.
+write 'packages/kicksecure/targetpkg/usr/bin/vuln-number-selfsudo' <<'EOF'
+#!/bin/bash
+[ "$(id --user)" = '0' ] || exec -- sudo -u '#0' -- ${BASH_SOURCE[0]} "$@"
+chown --recursive root:root "/home/$1/numberselfsudo"
+EOF
+
 ## SAFE: restarts itself as another account that is not root.
+write 'packages/kicksecure/targetpkg/usr/bin/safe-selfsudo-cluster' <<'EOF'
+#!/bin/bash
+sudo -nu user -- "$0" "$@"
+chown --recursive user:user "/home/$1/cluster"
+EOF
+write 'packages/kicksecure/targetpkg/usr/bin/safe-selfsudo-attached' <<'EOF'
+#!/bin/bash
+sudo -uuser -- "$0" "$@"
+chown --recursive user:user "/home/$1/attached"
+EOF
+write 'packages/kicksecure/targetpkg/usr/bin/safe-selfsudo-array' <<'EOF'
+#!/bin/bash
+sudo "${sudo_options[@]}" --user=user -- "$0" "$@"
+chown --recursive user:user "/home/$1/array"
+EOF
+
+## SAFE: the script is only an argument of the program that runs as root.
+write 'packages/kicksecure/targetpkg/usr/bin/safe-selfsudo-argument' <<'EOF'
+#!/bin/bash
+sudo -- logger --tag "$0" message
+chown --recursive user:user "/home/$1/argument"
+EOF
 write 'packages/kicksecure/targetpkg/usr/bin/safe-selfsudo-long' <<'EOF'
 #!/bin/bash
 sudo --user="${SUDO_USER}" -- "$0" "$@"
