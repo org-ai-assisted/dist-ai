@@ -69,14 +69,16 @@ write_configuration
 mkdir --parents -- "${work_dir}/chroot/etc"
 printf '%s\n' '127.0.0.1 localhost' > "${work_dir}/chroot/etc/hosts"
 
-## pbuilder is not written for nounset.
+## pbuilder is not written for nounset. The caller tests the exit code, which
+## turns errexit off in here: every step needs its own 'return'.
 # shellcheck disable=SC1090,SC1091,SC2034
 fill_chroot() (
    set +o nounset
    umask 0022
-   source /usr/share/pbuilder/pbuilderrc
-   source "${binary_dir}/pbuilder.conf"
-   source "${pbuilder_modules}"
+   source /usr/share/pbuilder/pbuilderrc || return 1
+   source "${binary_dir}/pbuilder.conf" || return 1
+   printf '%s\n' "${CONFDIR}" > "${work_dir}/confdir"
+   source "${pbuilder_modules}" || return 1
    BUILDPLACE="${work_dir}/chroot"
    copy_local_configuration hosts
 )
@@ -101,6 +103,10 @@ check() {
 expected="127.0.0.1 localhost
 127.0.1.1 $(uname --nodename)
 ::1 localhost ip6-localhost ip6-loopback"
+## With a wrong folder, pbuilder silently uses '/etc/hosts' of this system, which
+## can have the expected content by chance.
+check "pbuilder uses the generated folder" \
+   "${binary_dir}/pbuilder-conf-files" "$(cat -- "${work_dir}/confdir")"
 check "the chroot resolves only localhost and the hostname" \
    "${expected}" "$(cat -- "${work_dir}/chroot/etc/hosts")"
 check "every account in the chroot can read the file" \
