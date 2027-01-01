@@ -75,13 +75,15 @@ if ! fill_chroot > "${work_dir}/log" 2>&1; then
    exit 1
 fi
 
+pass=0
 fail=0
 check() {
    if [ "$2" = "$3" ]; then
       printf '%s\n' "PASS: $1"
+      pass=$(( pass + 1 ))
    else
       printf '%s\n' "FAIL: $1: expected '$2', got '$3'" >&2
-      fail=1
+      fail=$(( fail + 1 ))
    fi
 }
 
@@ -93,4 +95,5 @@ check "the chroot resolves only localhost and the hostname" \
 check "every account in the chroot can read the file" \
    "644" "$(stat --format=%a -- "${work_dir}/chroot/etc/hosts")"
 
-exit "${fail}"
+printf '%s\n' "${pass} pass, ${fail} fail, 0 skip"
+[ "${fail}" -eq 0 ]

@@ -56,13 +56,15 @@ append-once() {
 }
 export -f append-once
 
+pass=0
 fail=0
 check() {
    if [ "$2" = "$3" ]; then
       printf '%s\n' "PASS: $1"
+      pass=$(( pass + 1 ))
    else
       printf '%s\n' "FAIL: $1: expected '$2', got '$3'" >&2
-      fail=1
+      fail=$(( fail + 1 ))
    fi
 }
 
@@ -83,9 +85,9 @@ Filter "/etc/tinyproxy/updates-blacklist"'
 printf '%s' "${stock_config}" > "${config_file}"
 
 run_subject
-first_run="$(cat -- "${config_file}")"
+cp --no-target-directory -- "${config_file}" "${work_dir}/first_run"
 run_subject
-second_run="$(cat -- "${config_file}")"
+second_run_diff="$(cmp -- "${work_dir}/first_run" "${config_file}" 2>&1 || true)"
 
 check "existing settings are unchanged" \
    "${stock_config}" "$(head --lines=4 -- "${config_file}")"
@@ -93,6 +95,7 @@ check "updates go through the Tor SocksPort" \
    "Upstream socks5 127.0.0.1:9104" "$(grep -- '^Upstream' "${config_file}")"
 check "no active setting other than Upstream is added" \
    "1" "$(tail --lines=+5 -- "${config_file}" | grep --count --invert-match --extended-regexp -- '^(#|$)')"
-check "a second run changes nothing" "${first_run}" "${second_run}"
+check "a second run changes nothing" "" "${second_run_diff}"
 
-exit "${fail}"
+printf '%s\n' "${pass} pass, ${fail} fail, 0 skip"
+[ "${fail}" -eq 0 ]
