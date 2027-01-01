@@ -1384,7 +1384,7 @@ rt_eph_cleanup() {
          keepable='false'
       fi
       if [ "${keepable}" = 'true' ] && rt_detach_kept_vm "${eph_account}"; then
-         log notice "kept FAILED run for inspection: account '${eph_account}', VM left running with its network unplugged (sudo -u ${eph_account} ${VBOXMANAGE} list runningvms). The next ephemeral run reclaims it; DM_RELEASE_RUN_KEEP_FAILED=0 disables keeping."
+         log notice "kept FAILED run for inspection: account '${eph_account}'. A VM that still runs has its network unplugged (sudo -u ${eph_account} ${VBOXMANAGE} list runningvms). The next ephemeral run reclaims it; DM_RELEASE_RUN_KEEP_FAILED=0 disables keeping."
          return 0
       fi
       log error "cannot keep the FAILED run of '${eph_account}' for inspection -- tearing it down"
