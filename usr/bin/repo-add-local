@@ -177,11 +177,13 @@ cat -- "${list_file}"
 ## configured sources). Also skip a suite that the '_apt' sandbox user cannot read, as on every
 ## vboxsf mount: a mirror has only compressed indexes, apt unpacks those as '_apt' without a retry
 ## as root, and 'apt-get update' fails. Image-type-agnostic (Kicksecure, Whonix, any -- same Debian base).
+base_file="${apt_sources_list_d}/local-apt-repo-base-mnt.sources"
+## A file from an earlier run would stay active when the mirror is not usable now.
+[ "${location}" != "mnt" ] || safe-rm --force -- "${base_file}"
 if [ "${location}" = "mnt" ] && [ -d "${guest_mount}/aptcache" ]; then
    base_cache="${guest_mount}/aptcache"
    deb_codename="$( . /etc/os-release 2>/dev/null || true; printf '%s' "${VERSION_CODENAME:-}" )"
    deb_arch="$(dpkg --print-architecture)"
-   base_file="${apt_sources_list_d}/local-apt-repo-base-mnt.sources"
    if [ "$(type -t local_apt_repo_base_stanza)" != 'function' ]; then
       printf '%s\n' "${me}: local-apt-repo-base.bsh not loaded (dev base lib not delivered beside this script); Debian base stays on its configured sources" >&2
    elif [ -z "${deb_codename}" ]; then

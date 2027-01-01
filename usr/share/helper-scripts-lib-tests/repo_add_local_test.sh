@@ -196,6 +196,8 @@ fi
 ## base must stay on its configured sources or 'apt-get update' fails.
 chmod 0640 -- "${mnt_dists}/InRelease"
 mkdir --parents -- "${tmp}/vboxsf-sources"
+## Left over from a run when the mirror was readable: must go, or apt keeps using it.
+printf '%s\n' 'stale' > "${tmp}/vboxsf-sources/local-apt-repo-base-mnt.sources"
 rc=0
 PATH="${tmp}/stubs:${PATH}" \
    REPO_ADD_LOCAL_GUEST_MOUNT="${tmp}/mnt" \
