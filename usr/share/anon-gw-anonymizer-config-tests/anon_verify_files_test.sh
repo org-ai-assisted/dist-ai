@@ -64,7 +64,7 @@ for option in --defaults-torrc -f; do
   check "the command of Tor has ${option}" "${file}" '/'
   ## Where Tor is not installed, the report has the name in an error message, in quotes.
   ## The whole name: other files of Tor have names that start the same.
-  check "anon-verify reads the file of ${option}" "${report//\'/ }" " ${file}"$'\n'
+  check "anon-verify reads the file of ${option}" "${report//[\'$'\n']/ }" " ${file} "
 done
 
 mkdir -- "${work_dir}/conf"
