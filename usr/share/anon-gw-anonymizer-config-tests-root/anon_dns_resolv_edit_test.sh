@@ -21,7 +21,7 @@
 ## to create its temp file in the same directory. Binding the directory gives
 ## both, and the result stays readable from outside.
 ##
-## No root, no network.
+## Run by anon-gw-anonymizer-config-tests-root. No network.
 
 set -o errexit
 set -o nounset

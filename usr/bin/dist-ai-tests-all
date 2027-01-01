@@ -281,6 +281,8 @@ integration_suites=(
    sdwdate-gui-tests-verify
    secure-terminal-tests-apparmor
    secure-terminal-tests-mutation
+   anon-gw-anonymizer-config-tests-root
+   dm-release-run-tests-root
    helper-scripts-tests-root
    security-misc-tests-root
    ram-wipe-tests-root
@@ -635,6 +637,7 @@ wire() {
          if [ -n "${hs}" ]; then
             wire_env+=(
                "HELPER_SCRIPTS_PATH=${hs}"
+               "PATH=${hs}/usr/bin:${PATH}"
                "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
             )
          fi
@@ -927,9 +930,14 @@ wire() {
       live-config-dist)
          ## The persistence-boot-sync hook's overlay gate calls the REAL get-kernel-param
          ## (helper-scripts); the suite must reach it from the checkout, not a stale /usr copy.
+         ## persistence-setup reports errors with its Python tools (stecho).
          wire_env=( "LIVE_CONFIG_DIST_REPO=$( pkg_dir live-config-dist )" )
          if [ -n "${hs}" ]; then
-            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+            wire_env+=(
+               "HELPER_SCRIPTS_PATH=${hs}"
+               "PATH=${hs}/usr/bin:${PATH}"
+               "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+            )
          fi
          ;;
       setup-dist)
@@ -2010,6 +2018,24 @@ run_suite() {
    ## such file at the end. A suite not yet on the shared harness simply never
    ## writes it, so this is incremental-safe (absent file == no rows).
    wire_env+=( "DAI_CASE_TIMES=${log_dir}/dist-ai-tests-all.${suite}.casetimes" )
+   ## A '*-tests-root' suite skips itself without root, so the disposable sandbox runs it
+   ## with sudo. Only there: elsewhere the root lane (ci/dist-ai-root-lane.sh) owns it.
+   ## No bytecode: root-owned files in the checkout would block the next sync.
+   local -a as_root=()
+   if [[ "${suite}" == *-tests-root ]] && [ "${DIST_AI_IN_SANDBOX:-}" = '1' ] \
+      && [ "$( id --user )" -ne 0 ]; then
+      as_root=( sudo --non-interactive -- )
+      ## The PATH of a user has no sbin directories, and sudo does not pass it on.
+      local root_path="${PATH}" wired
+      for wired in "${wire_env[@]}"; do
+         [[ "${wired}" != PATH=* ]] || root_path="${wired#PATH=}"
+      done
+      wire_env+=(
+         "PATH=${root_path}:/usr/local/sbin:/usr/sbin:/sbin"
+         "PYTHONDONTWRITEBYTECODE=1"
+         "DIST_AI_ROOT_LANE=1"
+      )
+   fi
    local rc=0 suite_t0="${SECONDS}"
    local suite_log="${log_dir}/dist-ai-tests-all.${suite}.log"
    ## Announce the suite BEFORE it runs, naming its live-log path. Its output is
@@ -2072,7 +2098,8 @@ run_suite() {
    ## first so an ambient DIST_AI_SKIP_AUTHORIZED from the parent environment cannot
    ## authorize a skip; only our own wire_env (set above per skip_is_fatal) may.
    ## {hb_wfd}>&-: the suite must not inherit the FIFO write end (see above).
-   timeout --kill-after=30s "${tmo}" env --unset=DIST_AI_SKIP_AUTHORIZED "${wire_env[@]}" "${entry}" "${wire_args[@]}" \
+   ## sudo outside of timeout: the caller may not signal a process of root.
+   "${as_root[@]}" timeout --kill-after=30s "${tmo}" env --unset=DIST_AI_SKIP_AUTHORIZED "${wire_env[@]}" "${entry}" "${wire_args[@]}" \
       >"${suite_log}" 2>&1 {hb_wfd}>&- || rc=$?  ## style-ok: lpe-symlink-follow -- test orchestrator run by the operator; writes its own progress/scratch files; no non-root trigger
    exec {hb_wfd}>&-                     ## close write end -> heartbeat reads EOF -> exits
    wait "${hb_pid}" 2>/dev/null || true

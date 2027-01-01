@@ -109,6 +109,10 @@ mkdir --parents -- "${srcboot}"
 printf '%s' 'KERNEL' > "${srcboot}/vmlinuz-9.9.9"
 printf '%s' 'INITRD' > "${srcboot}/initrd.img-9.9.9"
 
+## The hook takes the kernel options from here. Not from the host: it can have none.
+grub_default="${work}/grub"
+printf '%s\n' 'GRUB_CMDLINE_LINUX_DEFAULT="quiet"' > "${grub_default}"
+
 cmd_plain="${work}/cmd_plain"
 printf '%s\n' 'BOOT_IMAGE=/live/vmlinuz root=live:CDLABEL=DM_LIVE rd.live.overlay.overlayfs=1 rd.live.overlay=LABEL=persistence:/live/overlay quiet' > "${cmd_plain}"
 cmd_enc="${work}/cmd_enc"
@@ -158,8 +162,9 @@ run_hook() {
       HELPER_SCRIPTS_PATH="${2}" \
       LIVE_PERSISTENCE_KERNEL_SRC="${srcboot}" \
       PERSISTENT_BOOT_CMDLINE_FILE="${1}" \
+      PERSISTENT_BOOT_GRUB_DEFAULT="${grub_default}" \
       PERSISTENT_BOOT_DEVICE=/dev/fake-persistbootx \
-      "${subject}" 9.9.9 > /dev/null 2>&1 || HOOK_RC=$?
+      "${subject}" 9.9.9 > "${work}/hook.log" 2>&1 || HOOK_RC=$?
 }
 assert_rc0() {
    if [ "${HOOK_RC}" -eq 0 ]; then
@@ -191,6 +196,7 @@ assert_synced() {
       LAST_CFG="${cfg}"
    else
       fail "${label}: grub.cfg missing or wrong"
+      cat -- "${work}/hook.log"
    fi
 }
 

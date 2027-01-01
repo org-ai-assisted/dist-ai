@@ -11,8 +11,7 @@
 ## fails. End-to-end: build a GPT+ext4 VDI holding a symlink 'evil' -> a HOST sentinel, run a
 ## command that writes through 'evil', and assert the sentinel is UNCHANGED.
 ##
-## Needs root + qemu-nbd/qemu-img/mkfs.ext4/parted/losetup + the nbd module, so it SKIPS (77) on
-## the plain host suite and RUNS in the sandbox (root).
+## Run by dm-release-run-tests-root, which checks for root, the programs and nbd.
 
 set -o errexit
 set -o nounset
@@ -21,22 +20,6 @@ set -o errtrace
 shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
-
-if [ "$(id -u)" != '0' ]; then
-   printf '%s\n' "SKIP: real nbd+mount needs root; run in the sandbox" >&2
-   exit 77  ## style-ok: allow-skip: real nbd+mount symlink-escape check needs root (sandbox lane)
-fi
-for tool in qemu-nbd qemu-img mkfs.ext4 parted losetup; do
-   if ! type -P "${tool}" >/dev/null 2>&1; then
-      printf '%s\n' "SKIP: '${tool}' absent" >&2
-      exit 77  ## style-ok: allow-skip: qemu-utils/mkfs.ext4/parted are an nbd-capable-env dependency
-   fi
-done
-modprobe nbd max_part=16 2>/dev/null || true
-if [ ! -b /dev/nbd0 ]; then
-   printf '%s\n' "SKIP: nbd module unavailable (no /dev/nbd0)" >&2
-   exit 77  ## style-ok: allow-skip: the nbd kernel module is not loadable in this environment
-fi
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 subject="${IMAGE_MOUNT_BIN:-}"

@@ -23,8 +23,7 @@
 ## carrying /etc + /usr), not the first mountable fs (the ESP). RED on the old "first
 ## mountable" selector, which mounted the ESP and left every caller without /etc or /boot.
 ##
-## Needs root + qemu-nbd + qemu-img + cryptsetup + mkfs.ext4 + mkfs.vfat + parted + a working
-## nbd module, so it SKIPS (exit 77) on the plain host suite and RUNS in the sandbox (root).
+## Run by dm-release-run-tests-root, which checks for root, the programs and nbd.
 
 set -o errexit
 set -o nounset
@@ -33,28 +32,6 @@ set -o errtrace
 shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
-
-## ENV GATE (genuine optional-lane skips): this real LUKS+nbd E2E runs ONLY in the root,
-## nbd-capable sandbox lane. A non-root host suite, or an env that cannot load the nbd module,
-## genuinely cannot run it -> SKIP.
-if [ "$(id -u)" != '0' ]; then
-   printf '%s\n' "SKIP: real LUKS+nbd mount needs root; run in the sandbox" >&2
-   exit 77  ## style-ok: allow-skip: real LUKS+nbd read-write mount needs root (sandbox lane)
-fi
-modprobe nbd max_part=16 2>/dev/null || true
-if [ ! -b /dev/nbd0 ]; then
-   printf '%s\n' "SKIP: nbd module unavailable (no /dev/nbd0)" >&2
-   exit 77  ## style-ok: allow-skip: the nbd kernel module is not loadable in this environment
-fi
-## REQUIRED TOOLS: past the gate we ARE in the provisioned root nbd lane, so a missing
-## formatter/util is an ENVIRONMENT BUG, not a skip -- fail loud. A silent skip here would stop
-## gating the real mount path the moment a provisioning dependency regressed.
-for tool in qemu-nbd qemu-img cryptsetup mkfs.ext4 mkfs.vfat parted losetup; do
-   if ! type -P "${tool}" >/dev/null 2>&1; then
-      printf '%s\n' "FATAL: required tool '${tool}' absent in the root nbd lane (provisioning bug)" >&2
-      exit 1
-   fi
-done
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 subject="${IMAGE_MOUNT_BIN:-}"

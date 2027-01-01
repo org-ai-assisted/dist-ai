@@ -151,7 +151,8 @@ run_subject() {
    ## which is exactly what these permission-mode assertions need to prove.
    ( umask 0022
      env --ignore-environment \
-        PATH="${stub_dir}:/usr/bin:/bin" \
+        PATH="${stub_dir}${HELPER_SCRIPTS_PATH:+:${HELPER_SCRIPTS_PATH}/usr/bin}:/usr/bin:/bin" \
+        PYTHONPATH="${PYTHONPATH:-}" \
         HOME="${test_dir}/home" \
         tor_user_sudo='env' \
         tor_user="$(id --user --name)" \

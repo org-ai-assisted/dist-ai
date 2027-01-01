@@ -14,18 +14,12 @@
 ## both the newly installed key and any key an EARLIER run already left
 ## exposed, so both are asserted here.
 ##
-## Runs under 'bwrap --unshare-user --uid 0': the installer chowns to
-## the Tor user, which needs uid 0. A user namespace supplies that without real
-## root, so this lane needs no privilege and cannot touch anything outside its
-## temp dir. The earlier per-package copy of this test simply refused to run as
-## non-root, which in practice meant it did not run.
+## The installer needs uid 0. Every path that it writes is set to one in the temp dir.
 ##
 ## Targets the INSTALLED installer; ANON_GW_ANONYMIZER_CONFIG_REPO points it at
-## a checkout instead. The per-package copy resolved it relative to its own
-## file, so it validated the checkout it sat in and stayed green against a
-## stale install.
+## a checkout instead.
 ##
-## No root, no network, no tor.
+## Run by anon-gw-anonymizer-config-tests-root. No network, no tor.
 
 set -o errexit
 set -o nounset
@@ -37,7 +31,6 @@ export LC_ALL=C
 
 [ -n "${TMP:-}" ] || TMP=/tmp
 [ -v ANON_GW_ANONYMIZER_CONFIG_REPO ] || ANON_GW_ANONYMIZER_CONFIG_REPO=""
-[ -v AUTH_PRIVATE_MODE_TEST_INNER ] || AUTH_PRIVATE_MODE_TEST_INNER=""
 
 if [ -n "${ANON_GW_ANONYMIZER_CONFIG_REPO}" ]; then
    installer="${ANON_GW_ANONYMIZER_CONFIG_REPO}/usr/bin/anon-server-to-client-install"
@@ -48,23 +41,6 @@ fi
 if [ ! -x "${installer}" ]; then
    printf '%s\n' "FATAL: anon-server-to-client-install not found at '${installer}'" >&2
    printf '%s\n' "set ANON_GW_ANONYMIZER_CONFIG_REPO to a checkout, or install the package" >&2
-   exit 1
-fi
-
-## Re-run once inside a user namespace where this process is uid 0. The
-## sentinel is what stops it from doing so again, which would loop forever.
-if [ -z "${AUTH_PRIVATE_MODE_TEST_INNER}" ]; then
-   ## Run as a CHILD and forward its exit code rather than 'exec'-ing, so this
-   ## shell's own EXIT trap and diagnostics stay in place.
-   inner_rc=0
-   bwrap --dev-bind / / --unshare-user --uid 0 --gid 0 \
-      -- env AUTH_PRIVATE_MODE_TEST_INNER=1 bash "$0" "$@" || inner_rc=$?
-   exit "${inner_rc}"
-fi
-
-if [ ! "$(id -u)" = 0 ]; then
-   printf '%s\n' "FATAL: not uid 0 inside the user namespace; the chown would fail" >&2
-   printf '%s\n' "and every mode assertion would then be about a file the installer never wrote" >&2
    exit 1
 fi
 

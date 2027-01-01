@@ -30,14 +30,17 @@ test_display=':20'
 
 ## Usage: overlay DIRECTORY [CHECKOUT_DIRECTORY...]
 overlay() {
-  local directory name lower checkout
+  local directory name lower checkout short_path
   directory="$1"
   shift
   name="/run/overlay${directory}"
   mkdir --parents -- "${name}/upper" "${name}/work"
   lower="${directory}"
   for checkout in "$@"; do
-    lower="${checkout}:${lower}"
+    ## The kernel refuses a 'lowerdir=' longer than 255 characters.
+    short_path="$(mktemp --directory --tmpdir=/run c.XXXX)"
+    mount --bind -- "${checkout}" "${short_path}"
+    lower="${short_path}:${lower}"
   done
   mount --types overlay overlay --options "lowerdir=${lower},upperdir=${name}/upper,workdir=${name}/work" "${directory}"
   ## The umask of a checkout can hide the files from the test account. Changes the

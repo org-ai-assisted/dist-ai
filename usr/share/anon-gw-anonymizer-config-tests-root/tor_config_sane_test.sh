@@ -22,7 +22,7 @@
 ## directories they live in are bind-mounted, so nothing on the host is
 ## touched and no Tor is started.
 ##
-## No root, no network, no tor.
+## Run by anon-gw-anonymizer-config-tests-root. No network, no tor.
 
 set -o errexit
 set -o nounset

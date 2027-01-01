@@ -21,7 +21,7 @@
 ## decide is how an earlier version of this left the Qubes branch outside the
 ## test's control.
 ##
-## No root, no network, no Qubes.
+## Run by anon-gw-anonymizer-config-tests-root. No network, no Qubes.
 
 set -o errexit
 set -o nounset

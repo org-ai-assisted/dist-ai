@@ -1,0 +1,50 @@
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## image-mount with real disk images needs root, nbd and loop devices. The container of
+## the other lanes has none of them, and no consumer repo runs this suite.
+
+name: dm-release-run-root-tests
+
+on:
+  push:
+    branches:
+      - master
+      - ai
+    paths: &paths
+      - 'usr/bin/image-mount'
+      - 'usr/libexec/image-test/vbox-disk-lib.bsh'
+      - 'usr/bin/dm-release-run-tests-root'
+      - 'usr/share/dm-release-run-tests-root/**'
+      - '.github/workflows/local-dm-release-run-root-tests.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dm-release-run-root-tests:
+    ## Unset variable: the job is skipped, so a fork gets no failure.
+    if: vars.CI_ENABLED_ORG_AI_ASSISTED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install apt deps
+        uses: org-ai-assisted/developer-meta-files/.github/actions/install-deps@ai
+        with:
+          apt-packages: 'qemu-utils cryptsetup parted dosfstools safe-rm'
+
+      - name: Run image-mount tests (real root, nbd, LUKS)
+        run: sudo ./usr/bin/dm-release-run-tests-root
