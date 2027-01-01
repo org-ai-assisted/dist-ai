@@ -5,9 +5,12 @@
 
 ## AI-Assisted
 
-## Under Wayland, the 'Tor Data' shortcut must open the folder in the admin mode
-## of the file manager. lxqt-sudo opens no window there: it drops
-## XDG_RUNTIME_DIR, so root cannot find the compositor.
+## Under Wayland, the 'Tor Data' shortcut must start the file manager as root with
+## gsudo-wl:
+## - The admin mode of the file manager (admin://) cannot open files that only root
+##   can read: the editor runs with user rights.
+## - lxqt-sudo opens no window: it drops XDG_RUNTIME_DIR, so root cannot find the
+##   compositor.
 ##
 ## Runs the real script. The programs that need root or a display are
 ## stand-ins that record how they are called. No root, no network.
@@ -64,8 +67,8 @@ check_call() {
   fi
 }
 
-check_call "Wayland: admin mode of the file manager" \
-  '<pcmanfm-qt><admin:///var/lib/tor>' WAYLAND_DISPLAY=wayland-0
+check_call "Wayland: file manager as root" \
+  '<gsudo-wl><pcmanfm-qt></var/lib/tor>' WAYLAND_DISPLAY=wayland-0
 check_call "no Wayland: lxqt-sudo" \
   '<lxqt-sudo><env><XDG_CURRENT_DESKTOP=X-Generic><xdg-open></var/lib/tor>' \
   --unset=WAYLAND_DISPLAY
