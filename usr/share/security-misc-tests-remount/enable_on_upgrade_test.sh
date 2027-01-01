@@ -136,15 +136,20 @@ install_released_version
 systemctl --root="${root}" mask --runtime "${unit}" >&2
 install_current_version 3:54.2-1
 check_eq "$(setting)" masked-runtime "the upgrade keeps it masked until the next boot"
+systemctl --root="${root}" unmask --runtime "${unit}" >&2
+install_current_version 3:54.3-1
+check_eq "$(setting)" enabled "the first upgrade after that boot enables it"
 
 ## 'noexec' must not apply during an upgrade. A restart of the target starts the service.
-restarted="$(grep -- 'deb-systemd-invoke' "${work_dir}/debhelper-postinst")"
+restarted="$(grep -- 'deb-systemd-invoke' "${work_dir}/debhelper-postinst" || true)"
 check_eq "$(grep --count --fixed-strings -- "'proc-hidepid.service'" <<< "${restarted}")" 1 "the package restarts other units"
 for name in "${unit}" sysinit-post.target; do
   check_eq "$(grep --count --fixed-strings -- "'${name}'" <<< "${restarted}" || true)" 0 "the package does not start ${name}"
 done
 
-check_eq "$(grep --count -- '^ *[^#]*/usr/libexec/security-misc/enable-remount-secure-once' "${postinst}")" 1 "the postinst calls it"
+## debhelper's part unmasks units that an earlier removal of the package masked.
+check_eq "$(sed --quiet '/^#DEBHELPER#$/,$p' "${postinst}" | grep --count -- '^ *[^#]*/usr/libexec/security-misc/enable-remount-secure-once' || true)" 1 \
+  "the postinst calls it after debhelper's part"
 
 harness_summary
 exit "$(harness_rc)"
