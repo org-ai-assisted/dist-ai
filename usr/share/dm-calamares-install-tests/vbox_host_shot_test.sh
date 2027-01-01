@@ -29,17 +29,9 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-subject=""
-for candidate in "${VBOX_HOST_SHOT:-}" \
-   "${test_dir}/../../bin/vbox-host-shot" \
-   "/usr/bin/vbox-host-shot"; do
-   [ -n "${candidate}" ] || continue
-   if [ -x "${candidate}" ]; then
-      subject="$(readlink --canonicalize -- "${candidate}")"
-      break
-   fi
-done
-[ -n "${subject}" ] || { printf '%s\n' "FATAL: vbox-host-shot not found (set VBOX_HOST_SHOT)." >&2; exit 1; }
+# shellcheck source=../dist-ai-tests-common/subject-resolve.bash
+source "${test_dir}/../dist-ai-tests-common/subject-resolve.bash"
+subject="$(resolve_test_subject VBOX_HOST_SHOT vbox-host-shot "${test_dir}")" || exit 1
 
 pass=0
 fail=0

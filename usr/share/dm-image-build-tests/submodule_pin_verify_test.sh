@@ -54,17 +54,9 @@ git config --global core.hooksPath /dev/null
 git config --global protocol.file.allow always
 
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-subject=""
-for candidate in "${DM_IMAGE_BUILD:-}" \
-   "${test_dir}/../../bin/dm-image-build" \
-   "/usr/bin/dm-image-build"; do
-   [ -n "${candidate}" ] || continue
-   if [ -r "${candidate}" ]; then
-      subject="$(readlink --canonicalize -- "${candidate}")"
-      break
-   fi
-done
-[ -n "${subject}" ] || { printf '%s\n' "FATAL: dm-image-build not found (set DM_IMAGE_BUILD)." >&2; exit 1; }
+# shellcheck source=../dist-ai-tests-common/subject-resolve.bash
+source "${test_dir}/../dist-ai-tests-common/subject-resolve.bash"
+subject="$(resolve_test_subject DM_IMAGE_BUILD dm-image-build "${test_dir}")" || exit 1
 
 ## Source the REAL subject. Its main guard ([ "${BASH_SOURCE[0]}" = "${0}" ]) keeps main() from
 ## running on source, so only the function definitions + defaults load.

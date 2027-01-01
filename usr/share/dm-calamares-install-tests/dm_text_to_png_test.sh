@@ -19,17 +19,9 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-subject=""
-for candidate in "${DM_TEXT_TO_PNG:-}" \
-   "${test_dir}/../../bin/dm-text-to-png" \
-   "/usr/bin/dm-text-to-png"; do
-   [ -n "${candidate}" ] || continue
-   if [ -x "${candidate}" ]; then
-      subject="$(readlink --canonicalize -- "${candidate}")"
-      break
-   fi
-done
-[ -n "${subject}" ] || { printf '%s\n' "FATAL: dm-text-to-png not found (set DM_TEXT_TO_PNG)." >&2; exit 1; }
+# shellcheck source=../dist-ai-tests-common/subject-resolve.bash
+source "${test_dir}/../dist-ai-tests-common/subject-resolve.bash"
+subject="$(resolve_test_subject DM_TEXT_TO_PNG dm-text-to-png "${test_dir}")" || exit 1
 
 if ! type -P magick >/dev/null 2>&1 && ! type -P convert >/dev/null 2>&1; then
    printf '%s\n' "FATAL: ImageMagick ('magick'/'convert') not installed -- required, not skippable." >&2

@@ -33,20 +33,9 @@ test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 ## Same discovery order as the sibling preflight tests: an explicit override,
 ## then the checkout, then the installed copy.
-subject=""
-for candidate in "${DM_CI_DISPATCH:-}" \
-   "${test_dir}/../../bin/dm-ci-dispatch" \
-   "/usr/bin/dm-ci-dispatch"; do
-   [ -n "${candidate}" ] || continue
-   if [ -x "${candidate}" ]; then
-      subject="${candidate}"
-      break
-   fi
-done
-if [ -z "${subject}" ]; then
-   printf '%s\n' "FATAL: dm-ci-dispatch not found (set DM_CI_DISPATCH)." >&2
-   exit 1
-fi
+# shellcheck source=../dist-ai-tests-common/subject-resolve.bash
+source "${test_dir}/../dist-ai-tests-common/subject-resolve.bash"
+subject="$(resolve_test_subject DM_CI_DISPATCH dm-ci-dispatch "${test_dir}")" || exit 1
 
 pass_count=0
 fail_count=0

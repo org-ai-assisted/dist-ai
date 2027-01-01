@@ -34,20 +34,9 @@ test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./help_steps_test_lib.bsh
 source "${test_dir}/help_steps_test_lib.bsh"
 
-subject=""
-for candidate in "${DM_PREFLIGHT:-}" \
-   "${test_dir}/../../bin/dm-preflight" \
-   "/usr/bin/dm-preflight"; do
-   [ -n "${candidate}" ] || continue
-   if [ -x "${candidate}" ]; then
-      subject="${candidate}"
-      break
-   fi
-done
-if [ -z "${subject}" ]; then
-   printf '%s\n' "FATAL: dm-preflight not found (set DM_PREFLIGHT)." >&2
-   exit 1
-fi
+# shellcheck source=../dist-ai-tests-common/subject-resolve.bash
+source "${test_dir}/../dist-ai-tests-common/subject-resolve.bash"
+subject="$(resolve_test_subject DM_PREFLIGHT dm-preflight "${test_dir}")" || exit 1
 
 ## 'git submodule foreach' sets GIT_PROTOCOL_FROM_USER=0, so git refuses every
 ## file:// / local-path url inside it (protocol.file.allow defaults to "user").

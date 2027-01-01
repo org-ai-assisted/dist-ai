@@ -39,17 +39,9 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-subject=""
-for candidate in "${IMAGE_OCR_SIDECAR_BIN:-}" \
-   "${test_dir}/../../bin/image-ocr-sidecar" \
-   "/usr/bin/image-ocr-sidecar"; do
-   [ -n "${candidate}" ] || continue
-   if [ -x "${candidate}" ]; then
-      subject="$(readlink --canonicalize -- "${candidate}")"
-      break
-   fi
-done
-[ -n "${subject}" ] || { printf '%s\n' "FATAL: image-ocr-sidecar not found" >&2; exit 1; }
+# shellcheck source=../dist-ai-tests-common/subject-resolve.bash
+source "${test_dir}/../dist-ai-tests-common/subject-resolve.bash"
+subject="$(resolve_test_subject IMAGE_OCR_SIDECAR_BIN image-ocr-sidecar "${test_dir}")" || exit 1
 
 ## tesseract drives the OCR this sidecar reads by. It is an OVH e2e-lane dependency (the sidecar
 ## runs only inside the install lane, which already uses tesseract), not a unit-CI tool, so its

@@ -32,20 +32,9 @@ test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 ## Same discovery order as the sibling preflight_test.sh: an explicit override,
 ## then the checkout, then the installed copy.
-subject=""
-for candidate in "${DM_PREFLIGHT:-}" \
-   "${test_dir}/../../bin/dm-preflight" \
-   "/usr/bin/dm-preflight"; do
-   [ -n "${candidate}" ] || continue
-   if [ -x "${candidate}" ]; then
-      subject="${candidate}"
-      break
-   fi
-done
-if [ -z "${subject}" ]; then
-   printf '%s\n' "FATAL: dm-preflight not found (set DM_PREFLIGHT)." >&2
-   exit 1
-fi
+# shellcheck source=../dist-ai-tests-common/subject-resolve.bash
+source "${test_dir}/../dist-ai-tests-common/subject-resolve.bash"
+subject="$(resolve_test_subject DM_PREFLIGHT dm-preflight "${test_dir}")" || exit 1
 
 ## dm-preflight fails a tree whose static gate it cannot run, so these cases need
 ## dist-ai-style reachable -- present in the checkout but not on PATH in CI.
