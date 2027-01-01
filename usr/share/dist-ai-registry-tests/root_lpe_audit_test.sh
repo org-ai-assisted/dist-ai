@@ -396,8 +396,23 @@ EOF
 ## VULN: '-u' is an option of the interpreter, not of sudo. The group is not a user.
 write 'packages/kicksecure/targetpkg/usr/bin/vuln-python-selfsudo' <<'EOF'
 #!/bin/bash
-\sudo --non-interactive -gusers python3 -u -B "$0" "$@"
+\sudo --non-interactive -u root -gusers -- python3 -u -B "$0" "$@"
 chown --recursive root:root "/home/$1/pythonselfsudo"
+EOF
+
+## VULN: after '--', '-u' is not an option of sudo.
+write 'packages/kicksecure/targetpkg/usr/bin/vuln-dashes-selfsudo' <<'EOF'
+#!/bin/bash
+interpreter=(python3)
+sudo -- "${interpreter[@]}" -u -B "$0" "$@"
+chown --recursive root:root "/home/$1/dashesselfsudo"
+EOF
+
+## SAFE: a literal '$0' is not this script.
+write 'packages/kicksecure/targetpkg/usr/bin/safe-selfsudo-literal' <<'EOF'
+#!/bin/bash
+sudo awk '$0' /etc/hosts
+chown --recursive user:user "/home/$1/literalselfsudo"
 EOF
 
 ## SAFE: only mentions it, and runs another program with sudo.

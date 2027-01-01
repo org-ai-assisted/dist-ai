@@ -320,7 +320,7 @@ SELF_WORDS = frozenset((
 ## Only among the options directly after sudo: in 'sudo python3 -u "$0"' it is not an
 ## option of sudo.
 SUDO_USER_RE = re.compile(
-    r"sudo (?:(?:-\S+|\$\{\w+\[@\]\}) )*?(?:-[AbBEHiknNPsS]*u ?|--user[= ])(\S+)")
+    r"sudo (?:(?:-(?!- )\S+|\$\{\w+\[@\]\}) )*?(?:-[AbBEHiknNPsS]*u ?|--user[= ])(\S+)")
 
 
 def _restarts_itself_as_root(tree, source):
@@ -331,10 +331,11 @@ def _restarts_itself_as_root(tree, source):
     for call in bash_ast.call_exprs(tree):
         if bash_ast.command_basename(call) not in ("sudo", "exec"):
             continue
-        words = [bash_ast.word_string(word)
-                 or bash_ast.word_source(word, source).strip('"')
-                 for word in bash_ast.args(call)]
-        own = next((i for i, word in enumerate(words) if word in SELF_WORDS), None)
+        sources = [bash_ast.word_source(word, source).strip('"')
+                   for word in bash_ast.args(call)]
+        words = [bash_ast.word_string(word) or word_source
+                 for word, word_source in zip(bash_ast.args(call), sources)]
+        own = next((i for i, word in enumerate(sources) if word in SELF_WORDS), None)
         if own is None or not any(
                 word.rsplit("/", 1)[-1] == "sudo" for word in words[:own]):
             continue
