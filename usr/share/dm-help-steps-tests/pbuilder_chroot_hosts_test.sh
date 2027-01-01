@@ -38,13 +38,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+## The pbuilder configuration is a shell script: the path must survive that.
+binary_dir="${work_dir}/binary\$HOME"
+
 ## Input of the fragments.
 # shellcheck disable=SC2034
 write_configuration() {
    local dist_source_help_steps_folder="${DERIVATIVE_MAKER_DIR}/help-steps"
-   local binary_build_folder_dist="${work_dir}/binary"
-   local dist_binary_build_folder="${work_dir}/binary/version"
-   local dist_aptgetopt_file="${work_dir}/binary/aptgetopt.conf"
+   local binary_build_folder_dist="${binary_dir}"
+   local dist_binary_build_folder="${binary_dir}/version"
+   local dist_aptgetopt_file="${binary_dir}/aptgetopt.conf"
    local dist_aptgetopt_file_content=""
    local LANG=C LANGUAGE=C
    local -a DIST_APTGETOPT=()
@@ -64,7 +67,7 @@ fill_chroot() (
    set +o nounset
    umask 0022
    source /usr/share/pbuilder/pbuilderrc
-   source "${work_dir}/binary/pbuilder.conf"
+   source "${binary_dir}/pbuilder.conf"
    source "${pbuilder_modules}"
    BUILDPLACE="${work_dir}/chroot"
    copy_local_configuration hosts
@@ -94,6 +97,9 @@ check "the chroot resolves only localhost and the hostname" \
    "${expected}" "$(cat -- "${work_dir}/chroot/etc/hosts")"
 check "every account in the chroot can read the file" \
    "644" "$(stat --format=%a -- "${work_dir}/chroot/etc/hosts")"
+
+check "only the owner can read the pbuilder configuration, which may contain a proxy password" \
+   "600" "$(stat --format=%a -- "${binary_dir}/pbuilder.conf")"
 
 printf '%s\n' "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]
