@@ -1034,6 +1034,34 @@ def test_check_8_systemcheck_failure_reported_by_number():
     assert any('check 8' in line and 'FAIL' in line for line in logs), logs
 
 
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+@pytest.mark.parametrize("results, want_rc, want_runs", [
+    ([75, 75, 0], 0, 3),
+    ([75, 1, 0], 1, 2),
+    ([0], 0, 1),
+    ([75] * 70, 75, 60),
+])
+def test_check_8_waits_for_the_autostarted_systemcheck(tmp_path, shell, results,
+                                                       want_rc, want_runs):
+    """The desktop session starts systemcheck by itself, and a second instance exits 75.
+    Runs the real command line in the login shells of the images."""
+    m = _load_dm_image_test()
+    command = next(e[0] for e in m.build_check_plan(_plan_args()) if e[3] == 8)
+    (tmp_path / "results").write_text("".join("%d\n" % rc for rc in results))
+    for name, body in (
+            ("systemcheck", 'echo run >> runs\n'
+                            'exit "$(sed -n "$(wc -l < runs)p" results)"\n'),
+            ("sleep", "")):
+        path = tmp_path / name
+        path.write_text("#!/bin/bash\n" + body)
+        path.chmod(0o755)
+    env = dict(os.environ, PATH="%s:%s" % (tmp_path, os.environ["PATH"]))
+    rc = subprocess.run([shell, "-c", " " + command], cwd=tmp_path, env=env,
+                        check=False, timeout=60).returncode
+    assert rc == want_rc
+    assert len((tmp_path / "runs").read_text().splitlines()) == want_runs
+
+
 def test_runtime_dir_login_check_fails_the_verdict():
     m = _load_dm_image_test()
     args = _plan_args(timeout=30)
@@ -1401,11 +1429,13 @@ def _vbox_args(**over):
     return types.SimpleNamespace(**base)
 
 
-def test_isolated_nics_refused_for_kvm(monkeypatch, capsys):
-    """qemu has no such adapters: refuse instead of booting without them."""
+@pytest.mark.parametrize("mode", [[], ["--resolve-target"]])
+def test_isolated_nics_refused_for_kvm(monkeypatch, capsys, mode):
+    """qemu has no such adapters: refuse instead of booting without them. Also when
+    only asked for the target, else a front-end without qemu reports a skip."""
     m = _load_dm_image_test()
     monkeypatch.setattr(sys, "argv", ["dm-smbios-reader-image-test", "--target", "kvm",
-                                      "--disk", "/d.vdi", "--isolated-nics", "2"])
+                                      "--disk", "/d.vdi", "--isolated-nics", "2"] + mode)
     with pytest.raises(SystemExit) as exc:
         m.main()
     assert exc.value.code == SETUP_RC

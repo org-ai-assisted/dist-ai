@@ -415,6 +415,14 @@ def safe_rmtree_workdir(path, log):
     return False
 
 
+def retry_while_locked(command):
+    """Repeat a command that exits 75 because another instance of it holds the lock of
+    helper-scripts' lockfile.sh. The desktop session starts systemcheck by itself, at
+    about the same time as this test. Gives up after 5 minutes, with that exit code."""
+    return ("for _ in $(seq 60); do rc=0; %s || rc=$?;"
+            " [ \"$rc\" = 75 ] || break; sleep 5; done; (exit \"$rc\")" % command)
+
+
 def build_check_plan(args):
     """Build the ordered list of checks to run over the serial shell. PURE: no I/O,
     so it is unit-testable without qemu (mirrors build_qemu_argv / the sentinel
@@ -575,7 +583,7 @@ def build_check_plan(args):
     ## module-specific (tirdad only) and covers the failed-units, system-ready and
     ## journal checks -- so no blunt --ignore-failed-unit / --journal-ignore-fixed
     ## is needed here, and a non-tirdad module failure under SB still fails.
-    plan.append((systemcheck_cmd, False, args.expect_rc, 8))
+    plan.append((retry_while_locked(systemcheck_cmd), False, args.expect_rc, 8))
 
     ## Real logins must get a noexec /run/user/<uid>. Runs after systemcheck so the
     ## test accounts and their sessions cannot influence its journal or unit checks.
@@ -852,6 +860,13 @@ def resolve_backend(args, log):
         return "vbox"
     log("dm-smbios-reader-image-test: backend auto -> qemu")
     return "qemu"
+
+
+def refuse_isolated_nics_without_vbox(args, backend):
+    """Also called for --resolve-target: a front-end that gets 'kvm' there can skip the
+    test for a missing qemu, which would hide the wrong option."""
+    if args.isolated_nics and backend != "vbox":
+        die_setup("--isolated-nics needs --target virtualbox")
 
 
 def start_qemu_backend(args, log):
@@ -1197,6 +1212,7 @@ def main():
         ## duplicated auto-logic that could drift). resolve_backend may die_setup (explicit
         ## virtualbox with VBoxManage absent / wrong arch), which is the correct signal too.
         internal = resolve_backend(args, lambda _message: None)
+        refuse_isolated_nics_without_vbox(args, internal)
         print({"qemu": "kvm", "vbox": "virtualbox"}[internal])
         sys.exit(PASS)
 
@@ -1206,8 +1222,7 @@ def main():
         die_setup("python3-pexpect is required (apt-get install python3-pexpect)")
 
     backend = resolve_backend(args, log)
-    if args.isolated_nics and backend != "vbox":
-        die_setup("--isolated-nics needs --target virtualbox")
+    refuse_isolated_nics_without_vbox(args, backend)
 
     ## Resolve the EFFECTIVE firmware ONCE (before the boot AND build_check_plan's
     ## firmware sentinel read it), closing the silent-green where an omitted --firmware
