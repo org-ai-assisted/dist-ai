@@ -1178,7 +1178,7 @@ def test_serial_up_tears_down_half_built_vm_on_build_failure(monkeypatch):
 
 
 def _serial_down_argvs(monkeypatch, disk):
-    ran = []
+    ran: list = []
     monkeypatch.setattr(M, 'require_vboxmanage', lambda: None)
     monkeypatch.setattr(M, '_run', ran.append)
     monkeypatch.setattr(M, '_poweroff_quietly', lambda vm, *a: None)
