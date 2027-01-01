@@ -84,13 +84,20 @@ check_standalone true --flavor ' whonix-gateway-lxqt' --target virtualbox
 check_standalone true --flavor whonix-workstation-lxqt --target virtualbox --target windows
 check_standalone true --flavor whonix-gateway-lxqt --target windows --target virtualbox
 check_standalone true --flavor 'whonix-workstation-lxqt kicksecure-lxqt' --target virtualbox
+## Not a pair of the same kind, or the workstation first: no combined archive.
+check_standalone true --flavor 'whonix-gateway-cli whonix-workstation-lxqt' --target virtualbox
+check_standalone true --flavor 'whonix-gateway-lxqt whonix-workstation-lxqt whonix-gateway-cli' --target virtualbox
+check_standalone true --flavor 'whonix-workstation-lxqt whonix-gateway-lxqt' --target virtualbox
 
 ## An inherited value must not reach these builds.
 export dist_build_standalone=true
 check_standalone false
 check_standalone false --flavor kicksecure-cli --target virtualbox
 check_standalone false --flavor 'whonix-gateway-lxqt whonix-workstation-lxqt' --target virtualbox
+check_standalone false --flavor 'whonix-gateway-lxqt whonix-gateway-cli whonix-workstation-lxqt whonix-workstation-cli' --target qcow2
 check_standalone false --flavor whonix-workstation-lxqt --target windows
+check_standalone false --flavor whonix-workstation-lxqt --target windows --target windows
+check_standalone false --flavor whonix-workstation-lxqt --target iso --target windows
 check_standalone false --release-set
 check_standalone false --only-packages 'helper-scripts'
 

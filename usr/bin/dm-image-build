@@ -292,6 +292,31 @@ verify_submodules_at_pins() {
    return 0
 }
 
+## Whether each Whonix flavor in the list has its counterpart of the same kind, gateway first: the
+## workstation build packs the finished gateway into the combined archive.
+##   $@ flavors, in build order
+whonix_flavors_paired() {
+   local item gateways=" "
+   for item in "$@"; do
+      case "${item}" in
+         whonix-gateway-*)
+            gateways+="${item#whonix-gateway-} "
+            ;;
+         whonix-workstation-*)
+            case "${gateways}" in
+               *" ${item#whonix-workstation-} "*)
+                  gateways="${gateways/" ${item#whonix-workstation-} "/" "}"
+                  ;;
+               *)
+                  return 1
+                  ;;
+            esac
+            ;;
+      esac
+   done
+   [ "${gateways}" = " " ]
+}
+
 main() {
    while [ "$#" -ge 1 ]; do
       case "$1" in
@@ -667,18 +692,25 @@ main() {
       export dist_build_multi_target_list="${targets[*]}"
    fi
    ## By default, a Whonix gateway and workstation end up in one combined archive, which needs both
-   ## flavors in the same build. Without both, each makes an image of its own instead. Exception:
-   ## nothing but the Windows installer, which only exists for the combined archive.
+   ## flavors in the same build. Without both, each makes an image of its own instead. Only for a VM
+   ## target: the Windows installer only exists for the combined archive.
    ## ALWAYS exported: derivative-maker honors a value inherited from the caller.
    export dist_build_standalone=false
-   if [ "${release_set}" != "true" ] && [ -z "${only_packages}" ] && [ "${targets[*]}" != "windows" ]; then
-      case "${flavor}" in
-         *whonix-gateway-*whonix-workstation-*)
-            ;;
-         *whonix-*)
-            dist_build_standalone=true
-            ;;
-      esac
+   if [ "${release_set}" != "true" ] && [ -z "${only_packages}" ]; then
+      local target_item vm_target="false"
+      for target_item in "${targets[@]}"; do
+         case "${target_item}" in
+            iso|windows)
+               ;;
+            *)
+               vm_target="true"
+               ;;
+         esac
+      done
+      # shellcheck disable=SC2086  ## a space-separated list of flavor names
+      if [ "${vm_target}" = "true" ] && ! whonix_flavors_paired ${flavor}; then
+         dist_build_standalone=true
+      fi
    fi
    ## Bake in the GRUB SMBIOS cmdline reader when requested. --smbios-reader is a DANGEROUS
    ## build option (it lets anyone with SMBIOS control inject the kernel cmdline), so when true
