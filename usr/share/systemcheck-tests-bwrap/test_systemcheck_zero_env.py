@@ -176,30 +176,38 @@ class TestForcedFallbackReexec(unittest.TestCase):
 
 
 class TestSingleInstance(unittest.TestCase):
-    """The checks of the autostart unit run although the user has another
-    systemcheck open. Otherwise the unit fails, its warnings are lost, and the
-    other systemcheck reports the failed unit."""
+    """The autostart unit runs its checks after the systemcheck that the user has
+    open. Giving up would fail the unit and lose its warnings. Running beside it
+    would mix up the messages: both use the same msgcollector identifier."""
 
-    def _run_while_locked(self, lock_name: str, args: list):
+    ## The other instance: holds the lock, then prints RELEASED. 'read' returns as
+    ## soon as it has the lock.
+    OTHER_INSTANCE = (
+        'exec 4>&1\n'
+        'exec 3< <(/usr/libexec/helper-scripts/lockfile.sh /usr/bin/systemcheck'
+        ' -- bash -c "echo LOCKED; sleep 3; echo RELEASED >&4")\n'
+        'read -r -u 3 state\n'
+        '[ "${state}" = LOCKED ] || exit 99\n'
+        '"$@"\n')
+
+    def _run_while_locked(self, args: list):
         return exec_launcher_forced_fallback(
             ['--allow-unconfined', *args],
-            wrapper=['/usr/libexec/helper-scripts/lockfile.sh', lock_name, '--'])
+            wrapper=['/bin/bash', '-c', self.OTHER_INSTANCE, 'bash'])
 
     def test_second_instance_is_refused(self) -> None:
-        for lock_name, args in (
-                ('/usr/bin/systemcheck', ['--verbose']),
-                ('systemcheck-autostart', ['--autostart'])):
-            with self.subTest(lock_name=lock_name):
-                proc = self._run_while_locked(lock_name, args)
-                out = proc.stdout + proc.stderr
-                self.assertEqual(proc.returncode, 75, out)
-                self.assertNotIn(LAUNCHER_ORCH_SENTINEL, out)
+        proc = self._run_while_locked(['--verbose'])
+        out = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 75, out)
+        self.assertNotIn(LAUNCHER_ORCH_SENTINEL, out)
 
-    def test_autostart_runs_beside_another_instance(self) -> None:
-        proc = self._run_while_locked('/usr/bin/systemcheck', ['--autostart'])
+    def test_autostart_runs_after_the_other_instance(self) -> None:
+        proc = self._run_while_locked(['--autostart'])
         out = proc.stdout + proc.stderr
         self.assertEqual(proc.returncode, 0, out)
-        self.assertIn(f'{LAUNCHER_ORCH_SENTINEL} args=[--autostart]', out)
+        self.assertEqual(
+            proc.stdout.splitlines(),
+            ['RELEASED', f'{LAUNCHER_ORCH_SENTINEL} args=[--autostart]'], out)
 
 
 if __name__ == '__main__':

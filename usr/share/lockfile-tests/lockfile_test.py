@@ -203,6 +203,21 @@ def wrap_mode_tests(lockfile_sh, check):
           other.stdout.strip())
     holder.wait(timeout=15)
 
+    ## LOCK_WAIT=true: run after the holder instead of skipping.
+    ended = os.path.join(tmp, 'holder-ended')
+    holder = bg([lockfile_sh, 'wW', '--', 'bash', '-c',
+                 'echo LOCKED; sleep 2; touch -- "$1"', 'bash', ended])
+    locked = wait_for_locked(holder)
+    waited = run(['env', 'LOCK_WAIT=true', lockfile_sh, 'wW', '--', 'bash', '-c',
+                  'test -e "$1" && echo "AFTER W=${LOCK_WAIT:-unset}"',
+                  'bash', ended])
+    check('wrap: LOCK_WAIT runs after the holder',
+          locked and waited.stdout.strip() == 'AFTER W=unset'
+          and waited.returncode == 0,
+          'locked=%s %r rc=%d' % (locked, (waited.stdout + waited.stderr).strip(),
+                                  waited.returncode))
+    holder.wait(timeout=15)
+
     ## exit-code propagation.
     rc7 = run([lockfile_sh, 'wC', '--', 'bash', '-c', 'exit 7'])
     check('wrap: propagates exit code', rc7.returncode == 7,
