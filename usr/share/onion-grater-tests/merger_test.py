@@ -96,8 +96,10 @@ class TestMerger(unittest.TestCase):
 
     def test_invalid_yaml(self) -> None:
         """The message names the broken file."""
-        self._write(self.profiles + "/40_broken.yml", "- [\n")
-        self._check_good_profile_merged("40_broken.yml")
+        for text in ("- [\n", "- *undefined\n"):
+            with self.subTest(text=text):
+                self._write(self.profiles + "/40_broken.yml", text)
+                self._check_good_profile_merged("40_broken.yml")
 
     def test_other_error_fails_and_keeps_the_merged_file(self) -> None:
         """Only a missing file is skipped. A failure destroys nothing."""

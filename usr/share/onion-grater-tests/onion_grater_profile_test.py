@@ -205,16 +205,6 @@ PROFILE_CASES = {
         ("DEL_ONION", ADDR, "ALLOW"),
         ("DEL_ONION", ADDR + " SETCONF DisableNetwork=0", "BLOCK"),
     ],
-    "40_ricochet.yml": [
-        ("GETINFO",
-         "status/circuit-established status/bootstrap-phase net/listeners/socks",
-         "ALLOW"),
-        ("GETCONF", "DisableNetwork", "ALLOW"),
-        ("GETCONF", "DisableNetwork SocksPort", "BLOCK"),
-        ("ADD_ONION", "NEW:ED25519-V3 Port=9878,127.0.0.1:11009", "ALLOW"),
-        ("DEL_ONION", ADDR, "ALLOW"),
-        ("DEL_ONION", ADDR + " evil", "BLOCK"),
-    ],
     "40_wahay.yml": [
         # Whonix: Wahay listens on all interfaces.
         ("ADD_ONION",
@@ -302,6 +292,13 @@ def run_profile_cases(results):
             got = decide_setevents(allowed_events, arg)
             results.check("{0} SETEVENTS {1!r}".format(event_name, arg),
                           got, expected)
+
+
+def run_ricochet_without_rules(results):
+    print("== ricochet: no version can use the profile, so it allows nothing ==")
+    with open(os.path.join(PROFILE_DIR, "40_ricochet.yml"), "rb") as handle:
+        results.check("40_ricochet.yml has no rules",
+                      yaml.safe_load(handle), None)
 
 
 def run_reproductions(results):
@@ -400,7 +397,7 @@ def run_merge(results):
             got: object
             try:
                 for text in texts:
-                    for entry in yaml.safe_load(text):
+                    for entry in yaml.safe_load(text) or []:
                         merged = merger.merge_yml(merged, entry)
                 got = (merged["hosts"], merged["events"]["STREAM"])
             except TypeError as error:
@@ -416,6 +413,7 @@ def main():
     print()
     results = Results()
     run_profile_cases(results)
+    run_ricochet_without_rules(results)
     run_reproductions(results)
     run_bootstrap_rewrite(results)
     run_wahay_rewrite(results)
