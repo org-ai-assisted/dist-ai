@@ -22,8 +22,8 @@ Screenshots do NOT gate status and there is no human approval step: a blank must
 milestone is caught at RUN time (image-blank-check, source-encoded per milestone in
 dm-calamares-install), so a PASS verdict already means every gated shot rendered. Shots
 are always published for inspection; one that cannot be read shows alt text, never a
-silent blank. stale / unknown / inconclusive / no-data all render non-green, age always
-shown.
+silent blank. stale / unknown / inconclusive / no-data all render non-green. The overview
+shows the age next to its own generation time; a run page shows the finish time.
 
 Deterministic: the generated timestamp is pinned to SOURCE_DATE_EPOCH (or
 --source-date-epoch), ordering is sorted, and normalized shots are re-encoded as
@@ -235,6 +235,20 @@ def age_text(age_seconds):
     if hours > 0:
         return "%dh %dm ago" % (hours, minutes)
     return "%dm ago" % minutes
+
+
+def utc_text(unix):
+    return datetime.datetime.fromtimestamp(
+        unix, tz=datetime.timezone.utc
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def finished_text(result):
+    """When the run finished. A run page carries no generation time, so an age on it would
+    be wrong from the next minute on."""
+    if site.run_age_seconds(result, 0) is None:
+        return "finish time unknown"
+    return "finished %s" % utc_text(result["run"]["stop"]["unix"])
 
 
 def load_mask_config(path):
@@ -1104,7 +1118,7 @@ def _validation_tally_line(view):
     )
 
 
-def render_run(view, header, footer, generated_utc):
+def render_run(view, header, footer):
     f = run_fields(view)
     ## Firmware-lane evidence is a one-line attestation, NOT a peer of the test steps --
     ## side-by-side in the .fg grid it left a near-empty half-column next to the tall
@@ -1145,7 +1159,7 @@ def render_run(view, header, footer, generated_utc):
     ) % (
         esc(f["lane"]), esc(view.run_id), esc(f["lane"]), esc(f["version"]),
         esc(f["builder"]), esc(f["origin"]), esc(f["target"]), status_chip(view.status),
-        esc(age_text(view.age)), sha_line, tally_line, fw_block, lr_block,
+        esc(finished_text(view.result)), sha_line, tally_line, fw_block, lr_block,
         "".join(step_blocks),
     )
     return page(
@@ -1341,9 +1355,7 @@ def main(argv):
     out_root = os.path.join(args.site_out, RESULTS_SUBDIR)
     now_unix = resolve_source_date_epoch(args.source_date_epoch)
     stale_seconds = args.stale_days * 86400
-    generated_utc = datetime.datetime.fromtimestamp(
-        now_unix, tz=datetime.timezone.utc
-    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    generated_utc = utc_text(now_unix)
 
     try:
         mask_config = load_mask_config(args.mask_config)
@@ -1407,7 +1419,7 @@ def main(argv):
     views.sort(key=lambda v: (-_view_stop_unix(v), _sort_severity(v.status), v.run_id))
 
     for view in views:
-        html_text = render_run(view, header, footer, generated_utc)
+        html_text = render_run(view, header, footer)
         _assert_no_broken_placeholder(html_text, view.run_id)
         _write(os.path.join(out_root, view.run_id, "index.html"), html_text)
 

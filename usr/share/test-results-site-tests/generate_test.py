@@ -32,6 +32,7 @@ import shutil
 import subprocess  # nosec B404 -- drives the in-tree generator, fixed argv
 import sys
 import tempfile
+import time
 
 _SELF = os.path.dirname(os.path.realpath(__file__))
 _LIB = os.path.join(os.path.dirname(os.path.dirname(_SELF)), "lib", "python3", "dist-packages")
@@ -644,6 +645,13 @@ check("green run page webp exists",
       os.path.isfile(os.path.join(out1, "kicksecure-lxqt-18-2-3-5-1",
                                   "kicksecure-lxqt__calamares-install.webp")))
 check("green run page has no needs-approval state", "st-new" not in a_page and "st-changed" not in a_page)
+## A run page does not say when it was generated, so an age on it ("0m ago") is soon wrong.
+check("run page shows the finish time in UTC",
+      "finished " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(EPOCH)) in a_page)
+check("run page shows no age", " ago<" not in a_page)
+check("run page without a result says that the finish time is unknown",
+      "finish time unknown" in read(_tbad_page))
+check("overview still shows the age", " ago<" in overview)
 check("text-only run page has NO <img", "<img" not in e_page)
 check("text-only run page is still green", "st-pass" in e_page)
 
