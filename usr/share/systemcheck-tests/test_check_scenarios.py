@@ -27,6 +27,7 @@ import unittest
 
 from systemcheck_testlib import (
     ScenarioTestBase,
+    qubes_setup,
     run_check_scenario,
 )
 
@@ -341,6 +342,47 @@ class TestUnwantedPackagesScenarios(ScenarioTestBase):
         self.assertCleanRun(r)
         self.assertFalse(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '0')
+
+
+class TestTemplateInstructionsScenarios(ScenarioTestBase):
+    """The messages that send the user to the Template, as a whole."""
+
+    def _updates(self, setup: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            return run_check_scenario(
+                self.check('check_operating_system.bsh'), 'check_operating_system',
+                env_setup='systemcheck_external_network_found=true\n'
+                          f'TEMP_DIR={shlex.quote(tmp)}\n' + setup,
+                stubs='leaprun() { case "$1" in apt-get-update-simulate) '
+                      'echo "3 upgraded, 0 newly installed" ;; esac; }')
+
+    def _packages(self, setup: str):
+        return run_check_scenario(
+            self.check('check_packages.bsh'), 'check_unwanted_packages',
+            env_setup='systemcheck_unwanted_package=badpkg\n' + setup,
+            stubs='dpkg-query() { echo "install ok installed badpkg"; }')
+
+    def test_disposable(self) -> None:
+        for run in (self._updates, self._packages):
+            with self.subTest(run=run.__name__):
+                r = run(qubes_setup('disp1234', 'default-dvm', 'none'))
+                self.assertCleanRun(r)
+                text = r.joined()
+                self.assertIn("'<code>default-dvm</code>' is based on", text)
+                self.assertNotIn('Template: <code>default-dvm</code>', text)
+                self.assertNotIn("right click '<code>default-dvm</code>'", text)
+                self.assertIn('4. Shutdown this disposable. Then start it again', text)
+
+    def test_app_qube(self) -> None:
+        for run in (self._updates, self._packages):
+            with self.subTest(run=run.__name__):
+                r = run(qubes_setup('work', 'deb', 'rw-only'))
+                self.assertCleanRun(r)
+                text = r.joined()
+                self.assertIn('Template: <code>deb</code> - Terminal', text)
+                self.assertIn("3. Shutdown your TemplateVM. (dom0 - Qubes VM Manager - "
+                              "right click '<code>deb</code>'", text)
+                self.assertIn('4. Shutdown and restart this TemplateBased', text)
 
 
 class TestTempdirScenarios(ScenarioTestBase):

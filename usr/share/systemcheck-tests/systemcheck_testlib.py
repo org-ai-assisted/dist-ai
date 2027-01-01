@@ -307,6 +307,16 @@ def run_sourced(sources, call: str, setup: str = '') -> str:
     return proc.stdout.strip()
 
 
+def qubes_setup(name: str, base_template: str, persistence: str) -> str:
+    """Setup for run_sourced / run_check_scenario: what 'preparation' sets in a
+    qube with these QubesDB values (not in a Template, see its marker file)."""
+    return (f'qubes_detected=true\nqubes_name_of_vm={shlex.quote(name)}\n'
+            'qubes_vm_type=AppVM\nqubes_starter_first_part=Domain\n'
+            f'qubes_base_template={shlex.quote(base_template)}\n'
+            f'qubes_vm_persistence={shlex.quote(persistence)}\n'
+            'qubes_instructions_set\n')
+
+
 def function_definition(sources, name: str) -> str:
     """`declare -f name` after sourcing the real `sources`: the body as bash
     itself parsed it, for static assertions. An undefined name fails."""
