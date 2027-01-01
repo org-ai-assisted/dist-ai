@@ -2416,6 +2416,16 @@ if [ -n "${helper_scripts_root}" ] && [ ! -d "${helper_scripts_root}" ]; then
    exit 2
 fi
 
+## Suites change the directory: a relative path would name nothing there. Symlinks stay, since
+## pkg_dir() looks for a sibling of component_root.
+absolute_dir() {
+   realpath --no-symlinks --canonicalize-existing -- "$1"
+}
+[ -z "${repo_root}" ] || repo_root="$( absolute_dir "${repo_root}" )"
+[ -z "${component_root}" ] || component_root="$( absolute_dir "${component_root}" )"
+[ -z "${helper_scripts_root}" ] || helper_scripts_root="$( absolute_dir "${helper_scripts_root}" )"
+[ -z "${genmkfile_root}" ] || genmkfile_root="$( absolute_dir "${genmkfile_root}" )"
+
 ## --helper-scripts-root only feeds wire(), which no-ops without a subject (--repo-root or
 ## --component-root). Passed alone it is silently discarded -- warn loudly rather than let an
 ## operator believe a helper-scripts checkout was wired in when it was not.
