@@ -19,9 +19,8 @@ They import sdwdate_gui_client directly (no Qt / X server required).
 
 import asyncio
 import functools
-import importlib
+import importlib.util
 import os
-import sys
 import tempfile
 import unittest
 import unittest.mock as mock
@@ -44,14 +43,13 @@ def _load_client(tooling_present: bool):
             return tooling_present
         return real_exists(path)
 
-    evicted = sys.modules.pop(_CLIENT, None)
-    try:
-        with mock.patch('os.path.exists', side_effect=fake_exists):
-            return importlib.import_module(_CLIENT)
-    finally:
-        sys.modules.pop(_CLIENT, None)
-        if evicted is not None:
-            sys.modules[_CLIENT] = evicted
+    ## Not registered anywhere: other tests must not get this copy.
+    spec = importlib.util.find_spec(_CLIENT)
+    assert spec is not None and spec.loader is not None
+    client = importlib.util.module_from_spec(spec)
+    with mock.patch('os.path.exists', side_effect=fake_exists):
+        spec.loader.exec_module(client)
+    return client
 
 
 try:

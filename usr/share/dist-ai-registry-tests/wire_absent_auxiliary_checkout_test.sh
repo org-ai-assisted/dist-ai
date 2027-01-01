@@ -144,10 +144,10 @@ check "dist-installer-cli: KICKSECURE_META_PACKAGES_REPO wired to the checkout p
    "KICKSECURE_META_PACKAGES_REPO=${work}/packages/kicksecure/kicksecure-meta-packages"
 
 ## sdwdate-gui imports tor_control_panel: the suite must get the checkout, not the
-## installed package.
-wire sdwdate-gui-tests
-check "sdwdate-gui: PYTHONPATH ends with the tor-control-panel checkout" \
-   "$(wired_var PYTHONPATH | sed 's/.*://')" \
+## installed package, so the checkout comes before every other path but the subject.
+PYTHONPATH='/inherited' wire sdwdate-gui-tests
+check "sdwdate-gui: the tor-control-panel checkout is second in PYTHONPATH" \
+   "$(wired_var PYTHONPATH | cut --delimiter=: --fields=2)" \
    "${work}/packages/kicksecure/tor-control-panel/usr/lib/python3/dist-packages"
 
 ## Case 4: standalone-component mode cannot resolve it, so it must stay unwired: an empty
