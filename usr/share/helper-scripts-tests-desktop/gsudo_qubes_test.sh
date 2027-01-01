@@ -114,9 +114,12 @@ opens_tor_folder() {
   check "${description}: the folder opens" window_opens '^tor$'
   check_eq "$(window_user)" 'root' "${description}: the file manager runs as root"
   end_window
-  ## lxqt-sudo can show a message about the ended program and wait. Tor Data starts it as a child.
-  pkill --parent "${launcher_pid}" --exact lxqt-sudo || true
-  kill -- "${launcher_pid}" 2>/dev/null || true
+  ## lxqt-sudo can show a message about the ended program, and then ignores SIGTERM. Tor Data starts
+  ## it as a child. gsudo-x ends by itself and must revoke the permission of root first.
+  if [ "$1" != 'gsudo-x' ]; then
+    pkill --signal KILL --parent "${launcher_pid}" --exact lxqt-sudo || true
+    kill -s KILL -- "${launcher_pid}" 2>/dev/null || true
+  fi
   wait "${launcher_pid}" || true
   check "${description}: the window closes" wait_until not xdotool search --onlyvisible --name '^tor$'
 }
