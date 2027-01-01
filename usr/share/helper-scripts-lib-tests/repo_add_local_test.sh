@@ -154,6 +154,7 @@ printf '%s\n' "SHA256:" \
    " ${mnt_mh} 12345 main/binary-${mnt_arch}/Packages" \
    " ${mnt_ch} 6789 contrib/binary-${mnt_arch}/Packages" \
    > "${mnt_dists}/InRelease"
+chmod 0644 -- "${mnt_dists}/InRelease"
 
 rc=0
 PATH="${tmp}/stubs:${PATH}" \
@@ -189,6 +190,24 @@ if [ -z "$(ls -A -- "${tmp}/mnt-prefs" 2>/dev/null)" ]; then
    ok "mnt: wrote no apt preferences pin"
 else
    bad "mnt: wrote an unexpected pin: $(ls -- "${tmp}/mnt-prefs")"
+fi
+
+## A vboxsf mount shows every file as 0640: '_apt' cannot unpack the mirror's indexes there, so the
+## base must stay on its configured sources or 'apt-get update' fails.
+chmod 0640 -- "${mnt_dists}/InRelease"
+mkdir --parents -- "${tmp}/vboxsf-sources"
+rc=0
+PATH="${tmp}/stubs:${PATH}" \
+   REPO_ADD_LOCAL_GUEST_MOUNT="${tmp}/mnt" \
+   REPO_ADD_LOCAL_SOURCES_LIST_D="${tmp}/vboxsf-sources" \
+   HELPER_SCRIPTS_PATH="${hs_path}" \
+   REPO_ADD_LOCAL_BASE_LIB="${base_lib}" \
+   "${subject}" whonix >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -eq 0 ] && [ -f "${tmp}/vboxsf-sources/local-apt-repo-mnt.sources" ] \
+   && [ ! -e "${tmp}/vboxsf-sources/local-apt-repo-base-mnt.sources" ]; then
+   ok "mnt: a mirror that '_apt' cannot read is not added, the derivative repo is"
+else
+   bad "mnt: unreadable mirror (exit ${rc}): $(ls -- "${tmp}/vboxsf-sources")"
 fi
 
 ## --- canary: a repo WITHOUT dists/local is refused -----------------------------

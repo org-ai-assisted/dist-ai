@@ -174,7 +174,9 @@ cat -- "${list_file}"
 ## the RESIDENT components (local_apt_repo_base_stanza; an offered-but-absent component would make
 ## apt-get update hard-fail, so a complete mirror emits all and a partial one only what it holds).
 ## Generic + best-effort: no mirror, or no resident component, -> skip (the base stays on its
-## configured sources). Image-type-agnostic (Kicksecure, Whonix, any -- same Debian base).
+## configured sources). Also skip a suite that the '_apt' sandbox user cannot read, as on every
+## vboxsf mount: a mirror has only compressed indexes, apt unpacks those as '_apt' without a retry
+## as root, and 'apt-get update' fails. Image-type-agnostic (Kicksecure, Whonix, any -- same Debian base).
 if [ "${location}" = "mnt" ] && [ -d "${guest_mount}/aptcache" ]; then
    base_cache="${guest_mount}/aptcache"
    deb_codename="$( . /etc/os-release 2>/dev/null || true; printf '%s' "${VERSION_CODENAME:-}" )"
@@ -189,6 +191,10 @@ if [ "${location}" = "mnt" ] && [ -d "${guest_mount}/aptcache" ]; then
       for base_spec in "debian:${deb_codename}" "debian:${deb_codename}-updates" "debian-security:${deb_codename}-security"; do
          base_nick="${base_spec%%:*}"
          base_suite="${base_spec#*:}"
+         if [ -z "$(find "${base_cache}/${base_nick}/dists/${base_suite}/InRelease" -perm -o=r 2>/dev/null || true)" ]; then
+            printf '%s\n' "${me}: '${base_nick}' suite '${base_suite}' absent or not readable by '_apt'; it stays on its configured source"
+            continue
+         fi
          if base_stanza="$(local_apt_repo_base_stanza "${base_cache}" "${base_nick}" "${base_suite}" "${deb_arch}")"; then
             if [ -z "${base_content}" ]; then
                base_content="${base_stanza}"
