@@ -369,6 +369,7 @@ class TestTemplateInstructionsScenarios(ScenarioTestBase):
                 self.assertCleanRun(r)
                 text = r.joined()
                 self.assertIn("'<code>default-dvm</code>' is based on", text)
+                self.assertIn('itself if it is a StandaloneVM - Terminal', text)
                 self.assertNotIn('Template: <code>default-dvm</code>', text)
                 self.assertNotIn("right click '<code>default-dvm</code>'", text)
                 self.assertIn('4. Shutdown this disposable. Then start it again', text)
