@@ -70,6 +70,7 @@ terminal_safe_corpus='false'
 secure_terminal='false'
 security_misc='false'
 kicksecure_meta_packages='false'
+tor_control_panel='false'
 static_analysis_tools='false'
 submodules='false'
 apt_backports='false'
@@ -143,6 +144,11 @@ if [ -f "${cfg}" ]; then
    ## debian/control; absent, they FATAL.
    if [ "$(yq -r '.["dist-ai-tests"]["kicksecure-meta-packages"] // ""' "${cfg}")" = 'true' ]; then
       kicksecure_meta_packages='true'
+   fi
+   ## Opt-in checkout of tor-control-panel: sdwdate-gui imports its library, and
+   ## sdwdate-gui-tests runs that import for real; absent, the tests fail.
+   if [ "$(yq -r '.["dist-ai-tests"]["tor-control-panel"] // ""' "${cfg}")" = 'true' ]; then
+      tor_control_panel='true'
    fi
    ## Opt-in: install the static-analysis CLIs (zizmor, actionlint) a suite like
    ## static-review-untrusted-config-isolation drives. Neither is Debian-packaged,
@@ -326,6 +332,26 @@ if [ "${kicksecure_meta_packages}" = 'true' ] \
    fi
 fi
 
+## tor-control-panel (a PUBLIC sibling repo): cloned HERE and guarded on the CI
+## layout for the same reasons as security-misc above. dist-ai-tests-all reads
+## DIST_AI_PKG_TOR_CONTROL_PANEL (pkg_dir).
+if [ "${tor_control_panel}" = 'true' ] \
+   && [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "${GITHUB_WORKSPACE}/dist-ai" ]; then
+   tcp_dir="${GITHUB_WORKSPACE}/tor-control-panel"
+   if [ ! -f "${tcp_dir}/debian/control" ]; then
+      ## 'ai' is the integration line, as in resolve-companion-ref.sh.
+      if git clone --depth 1 --branch ai --quiet \
+         https://github.com/org-ai-assisted/tor-control-panel.git "${tcp_dir}"; then
+         printf '%s\n' "dist-ai-tests-ci-config: cloned tor-control-panel -> ${tcp_dir}" >&2
+      else
+         printf '%s\n' 'dist-ai-tests-ci-config: tor-control-panel clone FAILED; sdwdate-gui-tests will FAIL (loud, not a silent skip)' >&2
+      fi
+   fi
+   if [ -f "${tcp_dir}/debian/control" ] && [ -n "${GITHUB_ENV:-}" ]; then
+      printf '%s\n' "DIST_AI_PKG_TOR_CONTROL_PANEL=${tcp_dir}" >> "${GITHUB_ENV}"
+   fi
+fi
+
 # shellcheck disable=SC2154  # GITHUB_OUTPUT: set by GitHub Actions (group redirect below)
 {
    printf '%s\n' "apt_packages=${apt_packages}"
@@ -336,6 +362,7 @@ fi
    printf '%s\n' "secure_terminal=${secure_terminal}"
    printf '%s\n' "security_misc=${security_misc}"
    printf '%s\n' "kicksecure_meta_packages=${kicksecure_meta_packages}"
+   printf '%s\n' "tor_control_panel=${tor_control_panel}"
    printf '%s\n' "static_analysis_tools=${static_analysis_tools}"
    printf '%s\n' "submodules=${submodules}"
    printf '%s\n' "apt_backports=${apt_backports}"

@@ -426,35 +426,14 @@ class TestStatusChanged(ClientResetMixin):
         client.GlobalData.tor_control_panel_installed = False
         await client.tor_status_changed()  # early return
 
-    async def test_tor_status_variants(self) -> None:
-        client.GlobalData.tor_control_panel_installed = True
-        client.tor_status = types.SimpleNamespace(
-            tor_status=lambda: 'tor_enabled'
-        )
-        cases = [
-            ('tor_enabled', True, 'running'),
-            ('tor_disabled', True, 'disabled_running'),
-            ('tor_disabled', False, 'disabled'),
-            ('tor_enabled', False, 'stopped'),
-        ]
-        for state, running, expected in cases:
-            with self.subTest(state=state, running=running):
-                client.tor_status.tor_status = lambda s=state: s
-                with mock.patch('os.path.exists', return_value=running), \
-                        mock.patch.object(client, 'set_tor_status',
-                                          new=mock.AsyncMock()) as sts:
-                    await client.tor_status_changed()
-                sts.assert_awaited_once_with(expected)
-
+    ## The reported states: test_tor_control_panel_import.py.
     async def test_tor_status_exception(self) -> None:
         client.GlobalData.tor_control_panel_installed = True
-
-        def _boom() -> str:
-            raise RuntimeError('x')
-
-        client.tor_status = types.SimpleNamespace(tor_status=_boom)
-        with self.assertLogs(level='ERROR'):
+        with mock.patch.object(client, 'tcpl_parse_torrc', create=True,
+                               side_effect=RuntimeError('boom-x')), \
+                self.assertLogs(level='ERROR') as logs:
             await client.tor_status_changed()
+        self.assertIn('boom-x', '\n'.join(logs.output))
 
 
 class TestSetup(ClientResetMixin):

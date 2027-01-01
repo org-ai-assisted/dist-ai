@@ -4,104 +4,58 @@
 ## See the file COPYING for copying conditions.
 
 """
-Regression tests for the anon-connection-wizard -> tor-control-panel merge.
+The client reads the Tor state with the REAL tor_control_panel package.
 
-anon-connection-wizard was merged into tor-control-panel, so the client's Tor
-status now comes from the tor_control_panel package (module tor_status), gated
-on the presence of /usr/bin/tor-control-panel rather than the removed
-/usr/bin/anon-connection-wizard.
-
-The rest of the suite never exercised the "Tor tooling is installed" branch:
-the gate is False on a build/test host, so the conditional import at the top of
-sdwdate_gui_client is skipped and a stale reference to the removed
-anon_connection_wizard module would ship uncaught. These tests mock the tooling
-as present, force the conditional import to run, and assert the client resolves
-tor_status from tor_control_panel and reports Tor status through it.
+sdwdate_gui_client imports from tor_control_panel only if
+/usr/bin/tor-control-panel exists, which is not the case on a build/test host.
+These tests report that program as present, so the import runs against the
+tor-control-panel checkout on PYTHONPATH. No fake package: a fake one keeps
+passing after tor-control-panel removes or renames what the client imports.
 
 They import sdwdate_gui_client directly (no Qt / X server required).
 """
 
-# pylint: disable=protected-access,import-outside-toplevel
+# pylint: disable=import-outside-toplevel
 
 import asyncio
+import functools
 import importlib
 import os
 import sys
-import types
+import tempfile
 import unittest
 import unittest.mock as mock
+from pathlib import Path
 
 _TCP_BINARY: str = '/usr/bin/tor-control-panel'
-
-## The presence gate under test reads _TCP_BINARY via os.path.exists. The test fully controls
-## it through present_paths, so these paths must NOT fall through to the real os.path.exists:
-## the real binary installed on the test host (the OVH VM ships tor-control-panel) would
-## otherwise leak in and flip the "absent" gate to True (false fail of
-## test_gate_false_when_tooling_absent). present_paths in -> True; here -> forced False.
-_GATE_PATHS: frozenset = frozenset({_TCP_BINARY})
+_CLIENT: str = 'sdwdate_gui.sdwdate_gui_client'
 
 
-def _fake_tor_control_panel(tor_status_fn):
+def _load_client(tooling_present: bool):
     """
-    Build a fake 'tor_control_panel' package exposing a 'tor_status' submodule
-    whose tor_status() is tor_status_fn. Returned as a name -> module dict ready
-    to splice into sys.modules.
-    """
-
-    pkg = types.ModuleType('tor_control_panel')
-    pkg.__path__ = []  # mark as a package so submodule imports resolve
-    tor_status_mod = types.ModuleType('tor_control_panel.tor_status')
-    tor_status_mod.tor_status = tor_status_fn  # type: ignore[attr-defined]
-    pkg.tor_status = tor_status_mod  # type: ignore[attr-defined]
-    return {
-        'tor_control_panel': pkg,
-        'tor_control_panel.tor_status': tor_status_mod,
-    }
-
-
-def _reload_client(present_paths, fake_modules):
-    """
-    (Re)import sdwdate_gui.sdwdate_gui_client with os.path.exists() reporting
-    present_paths as present and fake_modules spliced into sys.modules, so the
-    module-level Tor-tooling gate and conditional import actually run. Returns
-    the freshly imported client module.
+    Import a fresh sdwdate_gui_client with the presence of _TCP_BINARY set to
+    tooling_present, whatever the test host has installed.
     """
 
     real_exists = os.path.exists
 
     def fake_exists(path):
-        if path in present_paths:
-            return True
-        if path in _GATE_PATHS:
-            return False
+        if path == _TCP_BINARY:
+            return tooling_present
         return real_exists(path)
 
-    ## Evict the client and any real/fake acw + tcp modules so the top-level
-    ## import logic re-runs against our mocks.
-    evicted = {}
-    for name in list(sys.modules):
-        if (
-            name == 'sdwdate_gui.sdwdate_gui_client'
-            or name == 'anon_connection_wizard'
-            or name.startswith('anon_connection_wizard.')
-            or name == 'tor_control_panel'
-            or name.startswith('tor_control_panel.')
-        ):
-            evicted[name] = sys.modules.pop(name)
-
-    sys.modules.update(fake_modules)
+    evicted = sys.modules.pop(_CLIENT, None)
     try:
         with mock.patch('os.path.exists', side_effect=fake_exists):
-            return importlib.import_module('sdwdate_gui.sdwdate_gui_client')
+            return importlib.import_module(_CLIENT)
     finally:
-        for name in fake_modules:
-            sys.modules.pop(name, None)
-        sys.modules.pop('sdwdate_gui.sdwdate_gui_client', None)
-        sys.modules.update(evicted)
+        sys.modules.pop(_CLIENT, None)
+        if evicted is not None:
+            sys.modules[_CLIENT] = evicted
 
 
 try:
-    _reload_client(set(), {})
+    _load_client(False)
 except ModuleNotFoundError as exc:  # pragma: no cover
     import subject_guard  # pylint: disable=import-outside-toplevel
 
@@ -109,60 +63,68 @@ except ModuleNotFoundError as exc:  # pragma: no cover
 
 
 class TorControlPanelImportTests(unittest.TestCase):
-    """The client sources Tor status from tor_control_panel, not from acw."""
+    """The client reports the Tor state that the torrc file sets."""
 
-    def test_tor_status_imported_from_tor_control_panel(self) -> None:
-        """With the tooling present, tor_status comes from tor_control_panel."""
-        fake = _fake_tor_control_panel(lambda: 'tor_enabled')
-        client = _reload_client({_TCP_BINARY}, fake)
-        self.assertTrue(client.GlobalData.tor_control_panel_installed)
-        self.assertIs(client.tor_status, fake['tor_control_panel.tor_status'])
-
-    def test_no_reference_to_removed_anon_connection_wizard(self) -> None:
+    def _reported(self, torrc: str | None, running: bool) -> list[str]:
         """
-        The tooling is present but only tor_control_panel is provided (the
-        removed anon_connection_wizard module is not). A lingering
-        'from anon_connection_wizard import tor_status' would raise
-        ModuleNotFoundError here; a clean import must not touch acw at all.
+        Run tor_status_changed() on a torrc file with this text (None: no such
+        file) and return what the client sends to the server.
         """
-        fake = _fake_tor_control_panel(lambda: 'tor_enabled')
-        _reload_client({_TCP_BINARY}, fake)
-        self.assertNotIn('anon_connection_wizard', sys.modules)
 
-    def test_gate_false_when_tooling_absent(self) -> None:
-        """No tor-control-panel binary: the import is skipped, status 'absent'."""
-        client = _reload_client(set(), {})
-        self.assertFalse(client.GlobalData.tor_control_panel_installed)
-
-    def test_tor_status_changed_reports_running(self) -> None:
-        """
-        The runtime path works end to end: tor_status() from tor_control_panel
-        reporting 'tor_enabled' with a running Tor yields a 'running' update.
-        """
-        fake = _fake_tor_control_panel(lambda: 'tor_enabled')
-        client = _reload_client({_TCP_BINARY}, fake)
-
+        client = _load_client(True)
         sent: list[str] = []
 
-        async def fake_set_tor_status(status: str) -> None:
+        async def record(status: str) -> None:
             sent.append(status)
 
-        real_exists = os.path.exists
-
-        def fake_exists(path):
-            if path == client.GlobalData.tor_running_path:
-                return True
-            return real_exists(path)
-
-        real_set = client.set_tor_status
-        client.set_tor_status = fake_set_tor_status
-        try:
-            with mock.patch('os.path.exists', side_effect=fake_exists):
+        with tempfile.TemporaryDirectory() as tmp:
+            torrc_path = Path(tmp, '40_tor_control_panel.conf')
+            if torrc is not None:
+                torrc_path.write_text(torrc, encoding='utf-8')
+            pid_path = Path(tmp, 'tor.pid')
+            if running:
+                pid_path.touch()
+            with (
+                mock.patch.object(
+                    client,
+                    'tcpl_parse_torrc',
+                    functools.partial(client.tcpl_parse_torrc, torrc_path),
+                ),
+                mock.patch.object(
+                    client.GlobalData, 'tor_running_path', str(pid_path)
+                ),
+                mock.patch.object(client, 'set_tor_status', record),
+            ):
                 asyncio.run(client.tor_status_changed())
-        finally:
-            client.set_tor_status = real_set
+        return sent
 
-        self.assertEqual(sent, ['running'])
+    def test_gate_false_when_tooling_absent(self) -> None:
+        """No tor-control-panel: nothing is imported from it."""
+        client = _load_client(False)
+        self.assertFalse(client.GlobalData.tor_control_panel_installed)
+        self.assertFalse(hasattr(client, 'tcpl_parse_torrc'))
+
+    def test_enabled(self) -> None:
+        """DisableNetwork 0: running or stopped."""
+        self.assertEqual(self._reported('DisableNetwork 0\n', True), ['running'])
+        self.assertEqual(
+            self._reported('DisableNetwork 0\n', False), ['stopped']
+        )
+
+    def test_disabled(self) -> None:
+        """DisableNetwork 1: disabled, also while Tor still runs."""
+        self.assertEqual(
+            self._reported('DisableNetwork 1\n', True), ['disabled_running']
+        )
+        self.assertEqual(
+            self._reported('DisableNetwork 1\n', False), ['disabled']
+        )
+
+    def test_enabled_by_default(self) -> None:
+        """No setting, no file, or a file that is not valid: enabled."""
+        for torrc in ('# only a comment\n', None, 'NoSuchOption 1\n'):
+            with self.subTest(torrc=torrc):
+                self.assertEqual(self._reported(torrc, True), ['running'])
 
 
 if __name__ == '__main__':

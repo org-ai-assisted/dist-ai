@@ -870,6 +870,11 @@ wire() {
             "SDWDATE_GUI_REPO=$( pkg_dir sdwdate-gui )"
             "PYTHONPATH=$( pkg_dir sdwdate-gui )/usr/lib/python3/dist-packages:${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
          )
+         ## The client imports tor_control_panel. In --component mode pkg_dir prints
+         ## nothing unless DIST_AI_PKG_TOR_CONTROL_PANEL names a checkout.
+         if [ -n "$( pkg_dir tor-control-panel )" ]; then
+            wire_env[1]+=":$( pkg_dir tor-control-panel )/usr/lib/python3/dist-packages"
+         fi
          ;;
       serial-console-enable)
          ## The suite sources etc/default/grub.d/30_serial_console.cfg from the

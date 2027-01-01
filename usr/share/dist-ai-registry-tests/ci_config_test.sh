@@ -272,6 +272,25 @@ else
    fail "canary: an absent 'kicksecure-meta-packages' key did not resolve to false"
 fi
 
+## ---- the 'tor-control-panel' opt-in reaches the workflow ------------------
+## Without that checkout the import test of sdwdate-gui-tests cannot pass.
+tcp_cfg="${work_dir}/tor-control-panel.yml"
+printf '%s\n' 'dist-ai-tests:' '  tor-control-panel: true' > "${tcp_cfg}"
+checks=$(( checks + 1 ))
+if [ "$(resolve_key "${tcp_cfg}" tor_control_panel)" = 'true' ]; then
+   printf '%s\n' "ok: 'tor-control-panel: true' is emitted as tor_control_panel=true"
+else
+   fail "'tor-control-panel: true' did not reach the workflow as tor_control_panel=true"
+fi
+
+## CANARY: default OFF.
+checks=$(( checks + 1 ))
+if [ "$(resolve_key "${default_cfg}" tor_control_panel)" = 'false' ]; then
+   printf '%s\n' 'ok: canary: absent key resolves to tor_control_panel=false'
+else
+   fail "canary: an absent 'tor-control-panel' key did not resolve to false"
+fi
+
 printf '%s\n' "===== summary: ${checks} checks, ${failures} failure(s) ====="
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' 'FAILED: the CI apt package resolution is wrong' >&2
