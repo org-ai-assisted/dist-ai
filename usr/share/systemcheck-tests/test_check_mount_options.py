@@ -123,7 +123,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         r = run_check_scenario(self.check(self.FILE), 'check_mount_options',
                                env_setup='verbose=0\nSTUB_LEVEL=3', stubs=CLEAN_STUB)
         self.assertCleanRun(r)
-        self.assertIn('OK.</font></font> Security level 3 (most restrictive).', r.joined())
+        self.assertIn(': <font color="green">OK.</font> Security level 3 (most restrictive).', r.joined())
         self.assertNotIn('Test Result', r.joined())
         self.assertEqual(r.exit_code, '0')
 
@@ -239,8 +239,11 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
             stubs=CLEAN_STUB)
 
     def test_workstation_explains_the_tor_browser_conflict(self) -> None:
-        for level, status in ((3, 'OK.</font></font> Security level 3 (most restrictive).'),
-                              (2, '<font color="orange">No</font>')):
+        for level, status, reason in (
+                (3, ': <font color="green">OK.</font> Security level 3 (most restrictive).',
+                 'Tor Browser does not start'),
+                (2, ': <font color="orange">No</font> (security level 2)',
+                 'prevents Tor Browser from starting')):
             with self.subTest(level=level):
                 r = self._level('Whonix-Workstation', level)
                 self.assertTrue(r.has_severity('info'))
@@ -248,7 +251,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
                 self.assertEqual(r.exit_code, '0')
                 shown = r.joined()
                 self.assertIn(status, shown)
-                self.assertIn('ecurity level %d' % level, shown)
+                self.assertIn(reason, shown)
                 self.assertIn('https://www.kicksecure.com/wiki/Noexec', shown)
                 self.assertIn('https://www.whonix.org/wiki/Tor_Browser#Noexec', shown)
 
@@ -266,7 +269,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
                     self.check(self.FILE), 'check_mount_options',
                     env_setup='verbose=%d\nSTUB_LEVEL=3' % verbose, stubs=CLEAN_STUB)
                 self.assertIn('Mount Options Security Level</a>', r.joined())
-                self.assertIn('OK.</font></font> Security level 3 (most restrictive).',
+                self.assertIn(': <font color="green">OK.</font> Security level 3 (most restrictive).',
                               r.joined())
                 self.assertTrue(r.has_severity('info'))
                 self.assertFalse(r.has_severity('warning'))
