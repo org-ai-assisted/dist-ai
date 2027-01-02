@@ -1,0 +1,267 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2027 - 2027 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"exec" "bash" "-c" "printf '%s\n' '$0: ERROR: Do not execute this script with bash!' >&2; exit 1"
+
+DESCRIPTION = """
+Show whether the kernel modules that security-misc disables exist.
+
+Compares each active "install" name with the current Debian kernel packages for
+amd64 and arm64. Loads no module and changes nothing on this system.
+
+States:
+  module    the kernel package contains the module
+  alias     the name is an alias of a module
+  builtin   built into the kernel, so the "install" line has no effect
+  none      the kernel package has nothing of that name
+
+With --upstream, also:
+  upstream  a Makefile of the latest Linux release builds NAME.o, or a source
+            file declares the name as an alias. A text search, so a hint only.
+  gone      neither
+"""
+
+import argparse
+import concurrent.futures
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+
+ARCHES = ("amd64", "arm64")
+SUITE = "trixie"
+CONF_REL = "etc/modprobe.d/30_security-misc_disable.conf"
+KEYRING = "/usr/share/keyrings/debian-archive-keyring.gpg"
+WIFI_DIRS = (
+    "kernel/drivers/net/wireless/", "kernel/net/mac80211/",
+    "kernel/net/wireless/")
+RELEASES_URL = "https://www.kernel.org/releases.json"
+
+
+def normalize(name):
+    """modprobe treats '-' and '_' in a module name as equal."""
+    return name.replace("-", "_")
+
+
+def run(argv, env=None):
+    """Run a command and return its stdout. Raises on failure."""
+    return subprocess.run(
+        argv, check=True, stdout=subprocess.PIPE, text=True, env=env).stdout
+
+
+def find_config(repo):
+    """The config in a source checkout, or else the installed one."""
+    if repo:
+        return os.path.join(repo, CONF_REL + "#security-misc-shared")
+    return "/" + CONF_REL
+
+
+def disabled_names(config):
+    """The names modprobe itself reads from the active "install" lines."""
+    proc = subprocess.run(
+        ["/usr/sbin/modprobe", "--showconfig", "--config", config],
+        check=True, capture_output=True, text=True)
+    ## modprobe ignores a malformed line and still exits 0.
+    if proc.stderr.strip():
+        raise ValueError("modprobe rejects %s: %s" % (config, proc.stderr))
+    names = sorted({
+        line.split()[1] for line in proc.stdout.splitlines()
+        if line.startswith("install ")})
+    if not names:
+        raise ValueError("no active install line in " + config)
+    return names
+
+
+class Kernel:
+    """Modules, aliases and dependencies of one Debian kernel package."""
+
+    def __init__(self, arch, workdir):
+        self.arch = arch
+        root = os.path.join(workdir, arch)
+        self._download(root)
+        base = os.path.join(root, "usr/lib/modules")
+        self.version, = os.listdir(base)
+        ## depmod expects /lib/modules.
+        os.symlink("usr/lib", os.path.join(root, "lib"))
+        run(["/usr/sbin/depmod", "--basedir", root, self.version])
+        self._read(os.path.join(base, self.version))
+
+    def _download(self, root):
+        """Fetch the kernel package. apt verifies the Debian signature."""
+        for sub in ("lists/partial", "cache/archives/partial", "dpkg"):
+            os.makedirs(os.path.join(root, sub))
+        status = os.path.join(root, "dpkg/status")
+        sources = os.path.join(root, "debian.sources")
+        with open(status, "w", encoding="ascii"):
+            pass
+        with open(sources, "w", encoding="ascii") as handle:
+            for url, suite in (
+                    ("https://deb.debian.org/debian", SUITE),
+                    ("https://deb.debian.org/debian-security",
+                     SUITE + "-security")):
+                handle.write(
+                    "Types: deb\nURIs: %s\nSuites: %s\nComponents: main\n"
+                    "Signed-By: %s\n\n" % (url, suite, KEYRING))
+        apt = ["apt-get", "--quiet=2"]
+        for option in (
+                "APT::Architecture=" + self.arch,
+                "APT::Architectures::=" + self.arch,
+                "APT::Update::Error-Mode=any",
+                "APT::Sandbox::User=" + run(["id", "--user", "--name"]).strip(),
+                "Acquire::Languages=none",
+                "Dir::State::Lists=" + os.path.join(root, "lists"),
+                "Dir::State::Status=" + status,
+                "Dir::Cache=" + os.path.join(root, "cache"),
+                "Dir::Etc::SourceList=" + sources,
+                "Dir::Etc::SourceParts=/dev/null"):
+            apt += ["--option", option]
+        run(apt + ["update"])
+        meta = "linux-image-" + self.arch
+        depends = run(
+            ["apt-cache"] + apt[2:] + ["depends", "--important", meta])
+        package = re.search(r"Depends: (linux-image-\d\S+)", depends)
+        if package is None:
+            raise ValueError("no kernel package in the depends of " + meta)
+        self.package = package[1]
+        debs = os.path.join(root, "deb")
+        os.mkdir(debs)
+        subprocess.run(
+            apt + ["download", self.package], check=True, cwd=debs,
+            stdout=subprocess.PIPE)
+        deb, = os.listdir(debs)
+        run(["dpkg-deb", "--extract", os.path.join(debs, deb), root])
+
+    def _read(self, moddir):
+        self.paths = {}
+        self.depends = {}
+        self.aliases = {}
+        with open(os.path.join(moddir, "modules.dep"),
+                  encoding="utf-8") as handle:
+            for line in handle:
+                path, _, deps = line.partition(":")
+                name = self._name(path)
+                self.paths[name] = path
+                self.depends[name] = {self._name(dep) for dep in deps.split()}
+        with open(os.path.join(moddir, "modules.alias"),
+                  encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("alias "):
+                    ## An alias can contain spaces, a module name cannot.
+                    alias, name = line[len("alias "):].rsplit(maxsplit=1)
+                    self.aliases.setdefault(normalize(alias), name)
+        with open(os.path.join(moddir, "modules.builtin"),
+                  encoding="utf-8") as handle:
+            self.builtin = {self._name(line.strip()) for line in handle}
+        if len(self.paths) < 1000 or not self.aliases or not self.builtin:
+            raise ValueError("incomplete module data for " + self.package)
+
+    @staticmethod
+    def _name(path):
+        return normalize(os.path.basename(path).split(".ko")[0])
+
+    def state(self, name):
+        """One of module, alias, builtin, none."""
+        if name in self.paths:
+            return "module"
+        if name in self.aliases:
+            return "alias"
+        if name in self.builtin:
+            return "builtin"
+        return "none"
+
+    def wifi_modules(self):
+        """Names of all Wi-Fi modules."""
+        return sorted(
+            name for name, path in self.paths.items()
+            if path.startswith(WIFI_DIRS))
+
+    def blocked_by(self, name, disabled):
+        """The disabled names that keep this module from loading."""
+        return sorted(({name} | self.depends[name]) & set(disabled))
+
+
+def load_kernels():
+    """The current Debian kernels of all architectures."""
+    ## Hundreds of MB: /tmp can be a small RAM disk.
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as workdir, \
+            concurrent.futures.ThreadPoolExecutor() as pool:
+        return list(pool.map(lambda arch: Kernel(arch, workdir), ARCHES))
+
+
+def upstream_names():
+    """Version, object names and aliases of the latest released Linux."""
+    with urllib.request.urlopen(RELEASES_URL, timeout=60) as response:
+        releases = json.load(response)
+    version = releases["latest_stable"]["version"]
+    source = next(
+        item["source"] for item in releases["releases"]
+        if item["version"] == version)
+    names = set()
+    with urllib.request.urlopen(source, timeout=60) as response:
+        with tarfile.open(fileobj=response, mode="r|xz") as tar:
+            for member in tar:
+                base = os.path.basename(member.name)
+                if not member.isfile():
+                    continue
+                if base in ("Makefile", "Kbuild"):
+                    pattern = rb"([\w-]+)\.o\b"
+                elif base.endswith(".c"):
+                    pattern = rb'MODULE_ALIAS\("([\w-]+)"\)'
+                else:
+                    continue
+                names |= {
+                    normalize(found.decode("ascii")) for found in
+                    re.findall(pattern, tar.extractfile(member).read(),
+                               re.ASCII)}
+    if len(names) < 1000:
+        raise ValueError("incomplete source of Linux " + version)
+    return version, names
+
+
+def main():
+    """Print one line per name."""
+    parser = argparse.ArgumentParser(
+        description=DESCRIPTION,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        "--repo", default=os.environ.get("SECURITY_MISC_REPO"),
+        help="security-misc source checkout (default: SECURITY_MISC_REPO, "
+             "or else the installed config)")
+    parser.add_argument(
+        "--upstream", action="store_true",
+        help="also compare with the latest Linux release (large download)")
+    parser.add_argument(
+        "name", nargs="*",
+        help="check these names instead of the ones in the config")
+    args = parser.parse_args()
+
+    names = [normalize(name) for name in args.name]
+    if not names:
+        names = disabled_names(find_config(args.repo))
+    header = ["name"]
+    columns = []
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        upstream = pool.submit(upstream_names) if args.upstream else None
+        for kernel in load_kernels():
+            header.append("%s:%s" % (kernel.arch, kernel.version))
+            columns.append([kernel.state(name) for name in names])
+        if upstream is not None:
+            version, known = upstream.result()
+            header.append("linux:" + version)
+            columns.append(
+                ["upstream" if name in known else "gone" for name in names])
+    print("\t".join(header))
+    for row in zip(names, *columns):
+        print("\t".join(row))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

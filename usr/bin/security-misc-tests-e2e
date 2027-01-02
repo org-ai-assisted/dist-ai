@@ -10,8 +10,10 @@
 ## ssh-audit server policy bundled in the sibling security-misc-tests suite.
 ## Network egress to port 22 is required; this is an --e2e-category suite, not
 ## run by the default --core PR gate. Works installed
-## (/usr/share/security-misc-tests-e2e) or from a git checkout. No security-misc
-## checkout is needed -- the policy travels with dist-ai.
+## (/usr/share/security-misc-tests-e2e) or from a git checkout. The scan needs no
+## security-misc checkout -- the policy travels with dist-ai.
+## Also compares the disabled kernel modules of security-misc (SECURITY_MISC_REPO,
+## else the installed config) with the Debian kernel packages (about 200 MB).
 
 set -o errexit
 set -o nounset
