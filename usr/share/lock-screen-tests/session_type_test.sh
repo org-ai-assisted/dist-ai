@@ -103,7 +103,7 @@ run_dispatch() {
       return 0
    fi
 
-   ( env --unset=SWAYLOCK_RC --unset=SWAYLOCK_SECONDS --unset=WAYLAND_DISPLAY ${env_spec} PATH="${bin}" timeout 20 bash "${base}/driver" 2>&1 ) || printf '%s\n' "EXIT CODE $?"
+   ( env --unset=SWAYLOCK_RC --unset=SWAYLOCK_SECONDS --unset=SWAYLOCK_STARTED --unset=SWAYLOCK_WAIT_FOR --unset=WAYLAND_DISPLAY ${env_spec} PATH="${bin}" timeout 20 bash "${base}/driver" 2>&1 ) || printf '%s\n' "EXIT CODE $?"
 }
 
 ## check <description> <must-contain> <env spec>
