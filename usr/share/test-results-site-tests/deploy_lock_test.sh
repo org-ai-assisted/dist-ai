@@ -122,5 +122,18 @@ else
    sed 's/^/    | /' "${work}/output" >&2
 fi
 
+## A flock that fails is not a held lock: report it at once instead of waiting.
+printf '%s\n' '#!/bin/bash' 'exit 71' > "${bin}/flock"
+chmod +x "${bin}/flock"
+safe-rm --force -- "${work}/output"
+run_instance
+if grep --quiet 'flock failed (exit code 71)' "${work}/output" \
+   && ! grep --quiet 'waiting for another' "${work}/output"; then
+   pass 'a failing flock is reported as such'
+else
+   fail 'a failing flock was not reported as such'
+   head --lines=5 -- "${work}/output" | sed 's/^/    | /' >&2
+fi
+
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]

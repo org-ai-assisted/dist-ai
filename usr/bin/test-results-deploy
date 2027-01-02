@@ -150,7 +150,12 @@ exec {lock_fd}>"${lock_file}" || die "could not open deploy lock: ${lock_file}"
 ## kills it.
 lock_waited=0
 lock_timeout=0
-until flock --timeout "${lock_timeout}" "${lock_fd}"; do
+while true; do
+   lock_rc=0
+   flock --timeout "${lock_timeout}" "${lock_fd}" || lock_rc=$?
+   [ "${lock_rc}" -ne 0 ] || break
+   ## 1: another process holds the lock. Anything else: flock itself failed.
+   [ "${lock_rc}" -eq 1 ] || die "flock failed (exit code ${lock_rc}): ${lock_file}"
    lock_waited=$(( lock_waited + lock_timeout ))
    [ "${lock_waited}" -lt 3600 ] \
       || die "another test-results-deploy holds the results-repo lock (waited ${lock_waited}s)"
