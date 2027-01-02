@@ -49,6 +49,11 @@ ask 'not sent' Escape "${askpass[@]}"
 check 'cancel: exit code is not 0' ended_with_error "${exit_code}"
 check_eq "$(cat /run/test/stdout)" '' 'cancel: nothing on standard output'
 
+## yad would warn about an incomplete escape sequence.
+ask "${test_password}" Return "${askpass[0]}" $'password for DOMAIN\\'
+check_eq "$(cat /run/test/stdout)" "${test_password}" 'prompt with a backslash: password on standard output'
+check 'prompt with a backslash: shown as is' not grep --quiet --fixed-strings -- 'g_strcompress' /run/test/stderr
+
 ## The program writes to a file: PAM modules print to standard output too.
 program=( gsudo-wl sh -c 'id --user > /run/test/program-uid' )
 sudo_rule 'ALL'
