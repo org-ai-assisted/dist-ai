@@ -122,6 +122,7 @@ Depends: ${misc:Depends},
  iproute2,
  nftables,
  kmod,
+ apt,
  debian-archive-keyring,
  systemd-container,
  bubblewrap

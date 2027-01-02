@@ -36,12 +36,14 @@ class ModprobeConfigTest(unittest.TestCase):
         config = self.tool.find_config(os.environ.get("SECURITY_MISC_REPO"))
         self.assertGreater(len(self.tool.disabled_names(config)), 100)
 
-    def test_malformed_line_is_rejected(self):
-        with tempfile.NamedTemporaryFile("w", suffix=".conf") as handle:
-            handle.write("install one /bin/false\ninstall two/bin/false\n")
-            handle.flush()
-            with self.assertRaises(ValueError):
-                self.tool.disabled_names(handle.name)
+    def test_lost_line_is_rejected(self):
+        for lost in ("install two/bin/false\n", "## \\\ninstall two /bin/false\n"):
+            with self.subTest(lost), \
+                    tempfile.NamedTemporaryFile("w", suffix=".conf") as handle:
+                handle.write("install one /bin/false\n" + lost)
+                handle.flush()
+                with self.assertRaises(ValueError):
+                    self.tool.disabled_names(handle.name)
 
 
 if __name__ == "__main__":

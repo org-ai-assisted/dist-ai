@@ -80,11 +80,19 @@ def disabled_names(config):
         if line.startswith("install ")})
     if not names:
         raise ValueError("no active install line in " + config)
+    ## A comment that ends with a backslash silently swallows the next line.
+    with open(config, encoding="utf-8") as handle:
+        written = {
+            normalize(line.split()[1]) for line in handle
+            if line.startswith("install ")}
+    if written != set(names):
+        raise ValueError("modprobe does not see these lines of %s: %s" % (
+            config, sorted(written ^ set(names))))
     return names
 
 
 class Kernel:
-    """Modules, aliases and dependencies of one Debian kernel package."""
+    """Modules and dependencies of one Debian kernel package."""
 
     def __init__(self, arch, workdir):
         self.arch = arch
@@ -147,7 +155,6 @@ class Kernel:
     def _read(self, moddir):
         self.paths = {}
         self.depends = {}
-        self.aliases: dict[str, str] = {}
         with open(os.path.join(moddir, "modules.dep"),
                   encoding="utf-8") as handle:
             for line in handle:
@@ -155,17 +162,10 @@ class Kernel:
                 name = self._name(path)
                 self.paths[name] = path
                 self.depends[name] = {self._name(dep) for dep in deps.split()}
-        with open(os.path.join(moddir, "modules.alias"),
-                  encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("alias "):
-                    ## An alias can contain spaces, a module name cannot.
-                    alias, name = line[len("alias "):].rsplit(maxsplit=1)
-                    self.aliases.setdefault(normalize(alias), name)
         with open(os.path.join(moddir, "modules.builtin"),
                   encoding="utf-8") as handle:
             self.builtin = {self._name(line.strip()) for line in handle}
-        if len(self.paths) < 1000 or not self.aliases or not self.builtin:
+        if len(self.paths) < 1000 or not self.builtin:
             raise ValueError("incomplete module data for " + self.package)
 
     @staticmethod
@@ -176,11 +176,14 @@ class Kernel:
         """One of module, alias, builtin, none."""
         if name in self.paths:
             return "module"
-        if name in self.aliases:
-            return "alias"
         if name in self.builtin:
             return "builtin"
-        return "none"
+        ## Without the aliases of this system's own configuration.
+        found = subprocess.run(
+            ["/usr/sbin/modprobe", "--resolve-alias", "--dirname", self.root,
+             "--set-version", self.version, "--config", "/dev/null", "--", name],
+            check=False, capture_output=True)
+        return "alias" if found.returncode == 0 else "none"
 
     def install_ignored(self, name, config=None):
         """
