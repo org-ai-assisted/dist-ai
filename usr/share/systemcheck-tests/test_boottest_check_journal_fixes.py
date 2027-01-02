@@ -799,7 +799,12 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
                 'WARNING: CPU: 1 PID: 433 at kernel/rcu/tree_plugin.h:826 '
                 'rcu_sched_clock_irq+0x7cb/0xb60',
                 'WARNING: CPU: 1 PID: 3131 at kernel/rcu/tree_exp.h:772 '
-                'rcu_exp_handler+0x34/0xd0'):
+                'rcu_exp_handler+0x34/0xd0',
+                ## Linux 6.19 and later
+                'WARNING: kernel/rcu/tree_plugin.h:823 at '
+                'rcu_sched_clock_irq+0x8a3/0xc70, CPU#3: (udev-worker)/396',
+                'WARNING: kernel/rcu/tree_exp.h:798 at '
+                'rcu_exp_handler+0x4c/0x130, CPU#3: (udev-worker)/396'):
             self.assertFalse(self._reported(prefix + line, virt='oracle'), line)
             ## Without VirtualBox, it has another cause.
             for virt in ('none', 'kvm', 'xen'):
