@@ -372,6 +372,15 @@ else
    fail "empty ref file taken for a missing ref; got:<<<${review_got}>>>"
 fi
 
+## HEAD on a branch without commits is no commit, not a broken ref.
+gitq -C "${super}/sub" symbolic-ref HEAD refs/heads/unborn
+if [ "$(review_list)" = "${review_expect}" ]; then
+   pass "HEAD on a branch without commits does not hide the local 'ai'"
+else
+   fail "HEAD without commits taken for a broken ref; got:<<<$(review_list)>>>"
+fi
+gitq -C "${super}/sub" symbolic-ref HEAD "${review_local}"
+
 ## The checked-out commit counts, also next to older 'ai' tips.
 gitq -C "${super}/sub" checkout --quiet --detach "${review_new}"
 gitq -C "${super}/sub" update-ref "${review_local}" "${review_old}"

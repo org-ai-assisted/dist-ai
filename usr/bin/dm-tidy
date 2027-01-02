@@ -962,12 +962,14 @@ REVIEWED_REF="refs/dm-tidy/reviewed"
 ## Print the sha of ref $2 in submodule path $1 ('.' = parent). Nothing if there is no such ref;
 ## an error if the ref or its commit is unreadable.
 review_sha() {
-   local rc=0
+   local ref rc=0
+   ## Follow a symbolic HEAD: its branch does not exist before the first commit.
+   ref="$( git -C "${top}/$1" symbolic-ref --quiet "$2" )" || ref="$2"
    ## 2 = no such ref; any other failure is a broken ref, e.g. an empty file after a power loss.
-   git -C "${top}/$1" show-ref --exists "$2" 2>/dev/null || rc="$?"
+   git -C "${top}/$1" show-ref --exists "${ref}" 2>/dev/null || rc="$?"
    [ "${rc}" -ne 2 ] || return 0
    [ "${rc}" -eq 0 ] || return 1
-   git -C "${top}/$1" rev-parse --verify "$2^{commit}"
+   git -C "${top}/$1" rev-parse --verify "${ref}^{commit}"
 }
 
 ## Fill review_path_list: every contained submodule, then the parent. A path with an unusable
