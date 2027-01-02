@@ -169,7 +169,7 @@ RELEASE_CHECKS = {
     1: "user session boots",
     2: "sysmaint session boots",
     5: "CLI login works",
-    8: "systemcheck passes, network and leak checks skipped",
+    8: "systemcheck passes, Tor connection and leaks not tested",
 }
 
 ## checks this serial leg does NOT run (delegated to dm-calamares-install).

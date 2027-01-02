@@ -1092,8 +1092,8 @@ def test_summary_reports_verdicts_and_delegated_checks():
     assert 'release-critical check summary' in blob, logs
     assert 'check 1 (user session boots): PASS' in blob, logs
     assert 'check 5 (CLI login works): PASS' in blob, logs
-    ## No network here: the name must not claim that leaks were tested.
-    assert ('check 8 (systemcheck passes, network and leak checks skipped): PASS'
+    ## The name must not claim that leaks were tested.
+    assert ('check 8 (systemcheck passes, Tor connection and leaks not tested): PASS'
             in blob), logs
     ## the delegation line names every check this serial leg does not cover.
     for token in ('0 (install)', '3 (upgrade-nonroot)', '4 (networking)',
