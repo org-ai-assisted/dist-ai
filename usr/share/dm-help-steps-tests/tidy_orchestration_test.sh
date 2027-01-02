@@ -255,6 +255,71 @@ fi
 ## Restore the pristine fixture for the later cases.
 safe-rm --recursive --force -- "${super}/packages"
 
+## --- Review ranges (CANARY): an apply run records the old + new fork tips --------------
+## The 'rereview' skill reviews what a tidy absorbed, so the old tip must survive the run.
+## The remaster stub moves the submodule's fork 'ai' tracking ref, as a real publish does.
+## A dm-tidy without the recording writes no file -> these FAIL.
+review_dir="${super}/.git/dm-tidy"
+review_files() { find "${review_dir}" -type f -name 'review-*' 2>/dev/null || true; }
+review_ref="refs/remotes/org-ai-assisted/ai"
+review_old="$(gitq -C "${super}/sub" rev-parse HEAD)"
+review_new="$(gitq -C "${super}/sub" commit-tree "HEAD^{tree}" -p HEAD -m "absorbed")"
+gitq -C "${super}/sub" update-ref "${review_ref}" "${review_old}"
+safe-rm --recursive --force -- "${review_dir}"
+{
+   printf '%s\n' '#!/bin/bash'
+   printf '%s\n' "cat -- '${review_dir}'/review-*.tsv > '${workspace}/review_before'"
+   printf '%s\n' "git -C '${super}/sub' update-ref '${review_ref}' '${review_new}'"
+   # shellcheck disable=SC2016
+   printf '%s\n' 'exit "${REMASTER_RC:-0}"'
+} > "${stubs}/REMASTER_MOVES"
+chmod +x -- "${stubs}/REMASTER_MOVES"
+review_expect="sub"$'\t'"ai"$'\t'"${review_old}"$'\t'"${review_new}"
+
+run_tidy DM_TIDY_REMASTER_ALL="${stubs}/REMASTER_MOVES" --dir "${super}"
+if [ "${tidy_rc}" -eq 0 ] && [ "$(cat -- "${review_dir}"/review-*.tsv)" = "${review_expect}" ]; then
+   pass "an apply run records exactly the moved fork tip, old and new sha"
+else
+   fail "review ranges wrong; rc=${tidy_rc} files:<<<$(review_files)>>> expected:<<<${review_expect}>>>"
+fi
+if grep --quiet --fixed-strings -- "sub"$'\t'"ai"$'\t'"${review_old}" "${workspace}/review_before"; then
+   pass "the old tip is on disk before the remaster mutates anything"
+else
+   fail "old tip not recorded before the remaster; got:<<<$(cat -- "${workspace}/review_before")>>>"
+fi
+if [ -n "$(review_files)" ] && grep --quiet --fixed-strings -- "$(review_files)" "${tidy_out}"; then
+   pass "the summary names the review-ranges file"
+else
+   fail "summary does not name the review-ranges file; out:<<<$(cat -- "${tidy_out}")>>>"
+fi
+
+## A failed remaster may already have published some repos: the ranges must survive it.
+safe-rm --recursive --force -- "${review_dir}"
+gitq -C "${super}/sub" update-ref "${review_ref}" "${review_old}"
+run_tidy DM_TIDY_REMASTER_ALL="${stubs}/REMASTER_MOVES" REMASTER_RC=1 --dir "${super}"
+if [ "${tidy_rc}" -eq 1 ] && [ "$(cat -- "${review_dir}"/review-*.tsv)" = "${review_expect}" ]; then
+   pass "an aborted run still records the tips it moved"
+else
+   fail "aborted run lost its review ranges; rc=${tidy_rc} files:<<<$(review_files)>>>"
+fi
+
+## No moved tip, and a dry run: no file, so every file present means work to review.
+safe-rm --recursive --force -- "${review_dir}"
+run_tidy --dir "${super}"
+if [ "${tidy_rc}" -eq 0 ] && [ -z "$(review_files)" ]; then
+   pass "a run that moves no tip leaves no review-ranges file"
+else
+   fail "no-op run left a review-ranges file; rc=${tidy_rc} files:<<<$(review_files)>>>"
+fi
+run_tidy --dry-run --dir "${super}"
+if [ "${tidy_rc}" -eq 0 ] && [ -z "$(review_files)" ]; then
+   pass "--dry-run leaves no review-ranges file"
+else
+   fail "--dry-run left a review-ranges file; rc=${tidy_rc} files:<<<$(review_files)>>>"
+fi
+## Restore the pristine fixture for the later cases.
+gitq -C "${super}/sub" update-ref -d "${review_ref}"
+
 ## --- Case 1c-1f: tree-content (dm-check-unicode) classification -------------------
 ## dm-check-unicode exits 1 WITH output on a real defect -> per-repo BLOCKED (exit 3)
 ## with the sweep continuing over the other repos. Any OTHER non-zero (127/126/2) or
