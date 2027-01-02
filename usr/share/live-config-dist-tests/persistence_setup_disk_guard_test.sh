@@ -10,9 +10,9 @@
 ## AI-Assisted
 
 ## Unit-tests persistence-setup's disk-safety guards (sourced; main() behind a
-## was_executed guard). lsblk / blkid / sgdisk / partprobe / udevadm are invoked
-## by bare name, so PATH-prepended stubs feed controlled output -- no real device
-## is ever touched. Regressions covered (org-ai-assisted/live-config-dist#3):
+## was_executed guard). lsblk / sgdisk / partprobe / udevadm are invoked by bare
+## name, so PATH-prepended stubs feed controlled output. wipefs is real and only
+## reads image files -- no real device is ever touched. Regressions covered (org-ai-assisted/live-config-dist#3):
 ##   * h8r: clear_overlay_area must treat an lsblk failure as an error, not as an
 ##     empty overlay list (fail-open would skip the cleanup).
 ##   * h8v: create_partitions must refuse to write when the globally-located
@@ -70,8 +70,7 @@ work="$(mktemp --directory --tmpdir persistence-setup-guard.XXXXXX)"
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
 
-## One stub for lsblk (column-aware) and thin stubs for blkid/sgdisk/partprobe/
-## udevadm. All driven by STUB_* env vars so each case controls the fake topology.
+## One stub for lsblk (column-aware) and thin stubs for sgdisk/partprobe/udevadm. All driven by STUB_* env vars so each case controls the fake topology.
 shimdir="${work}/bin"; mkdir --parents -- "${shimdir}"
 lsblk_stub="${shimdir}/lsblk"
 ## placeholders are literal in the emitted shim, expanded when it runs
@@ -97,25 +96,13 @@ lsblk_stub="${shimdir}/lsblk"
    printf '%s\n' 'esac'
    printf '%s\n' 'exit "${STUB_LSBLK_RC:-0}"'
 } > "${lsblk_stub}"
-blkid_stub="${shimdir}/blkid"
-## placeholders are literal in the emitted shim, expanded when it runs
-# shellcheck disable=SC2016
-{
-   printf '%s\n' '#!/bin/bash'
-   printf '%s\n' 'tag=""'
-   printf '%s\n' 'for a in "$@"; do case "$a" in --match-tag=*) tag="${a#--match-tag=}";; esac; done'
-   printf '%s\n' 'case "$tag" in'
-   printf '%s\n' '  PTTYPE) printf "%s" "${STUB_PTTYPE:-}";;'
-   printf '%s\n' '  TYPE) printf "%s" "${STUB_TYPE:-}";;'
-   printf '%s\n' 'esac'
-   printf '%s\n' 'exit 0'
-} > "${blkid_stub}"
 for n in sgdisk partprobe udevadm; do
    printf '%s\n' '#!/bin/bash' > "${shimdir}/${n}"
    printf '%s\n' 'exit 0' >> "${shimdir}/${n}"
 done
 chmod 0770 -- "${shimdir}"/*
-export PATH="${shimdir}:${PATH}"
+## An unprivileged account may not have the sbin folders, which hold wipefs and mkfs.
+export PATH="${shimdir}:${PATH}:/usr/sbin:/sbin"
 
 pass_count=0; fail_count=0
 check() {
@@ -136,7 +123,7 @@ run_detect() {
 ## Export so the stub child processes inherit them; plain re-assignments below
 ## keep the export attribute.
 export STUB_FSTYPE='' STUB_PARTLABEL='' STUB_LABEL='' STUB_PKNAME='' STUB_SCAN='' \
-   STUB_OVERLAY_ROWS='' STUB_PTTYPE='' STUB_TYPE='' STUB_LSBLK_RC=''
+   STUB_OVERLAY_ROWS='' STUB_LSBLK_RC=''
 
 ## --- h9A: use-freespace, no force, idle persistbootx in PARTLABEL -> detected --
 use_freespace='true'; do_force='false'; target_device='/dev/sdz'
@@ -163,20 +150,40 @@ run_detect
 check "h9G: use-freespace --force proceeds despite existing content" \
    "$( [ -z "${existing_state}" ] && [ "${det_rc}" -eq 0 ] && printf '%s' true || printf '%s' false )" "state='${existing_state}' rc=${det_rc}"
 
-## --- h89: explicit --device with a partition table is refused without --force --
-use_freespace='false'; do_force='false'; STUB_PTTYPE='gpt'; STUB_TYPE=''
+## --- h89: explicit --device with content is refused without --force ------------
+## Real wipefs and mkfs on image files.
+blank_image="${work}/blank.img"; gpt_image="${work}/gpt.img"; two_image="${work}/two.img"
+truncate --size=256M -- "${blank_image}" "${two_image}"
+truncate --size=4M -- "${gpt_image}"
+sfdisk --quiet -- "${gpt_image}" <<< 'label: gpt'
+mkfs.ext4 -q -F "${two_image}"
+head --bytes=4096 -- "${two_image}" > "${work}/ext4-head"
+mkfs.btrfs --quiet --force "${two_image}"
+dd if="${work}/ext4-head" of="${two_image}" conv=notrunc status=none
+
+use_freespace='false'; do_force='false'; target_device="${gpt_image}"
 run_detect
 check "h89: --device with an existing partition table is refused" \
-   "$( [ "${existing_state}" = 'an existing partition table' ] && printf '%s' true || printf '%s' false )" "state='${existing_state}'"
+   "$( [ -n "${existing_state}" ] && [ "${det_rc}" -eq 0 ] && printf '%s' true || printf '%s' false )" "state='${existing_state}' rc=${det_rc}"
+
+target_device="${two_image}"
+run_detect
+check "--device with both an ext4 and a btrfs signature is refused" \
+   "$( [ -n "${existing_state}" ] && [ "${det_rc}" -eq 0 ] && printf '%s' true || printf '%s' false )" "state='${existing_state}' rc=${det_rc}"
+
+target_device="${work}/missing"
+run_detect
+check "--device that cannot be read is an error" \
+   "$( [ "${det_rc}" -ne 0 ] && printf '%s' true || printf '%s' false )" "state='${existing_state}' rc=${det_rc}"
 
 ## a blank --device disk proceeds
-use_freespace='false'; do_force='false'; STUB_PTTYPE=''; STUB_TYPE=''
+target_device="${blank_image}"
 run_detect
 check "h89: a blank --device disk proceeds without --force" \
    "$( [ -z "${existing_state}" ] && [ "${det_rc}" -eq 0 ] && printf '%s' true || printf '%s' false )" "state='${existing_state}' rc=${det_rc}"
 
 ## --device + force overrides
-use_freespace='false'; do_force='true'; STUB_PTTYPE='gpt'
+use_freespace='false'; do_force='true'; target_device="${gpt_image}"
 run_detect
 check "--device --force overrides an existing partition table" \
    "$( [ -z "${existing_state}" ] && [ "${det_rc}" -eq 0 ] && printf '%s' true || printf '%s' false )" "state='${existing_state}' rc=${det_rc}"

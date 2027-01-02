@@ -61,6 +61,13 @@ debhelper_code() {
   fi
 }
 
+## 'is-enabled' exits non-zero for a masked unit.
+assert_state() {
+  local state
+  state="$(systemctl --root="${root}" is-enabled "${unit}" 2>/dev/null)" || true
+  [ "${state}" = "$1" ] || fail "expected the state '$1', got '${state}'."
+}
+
 older_version() {
   safe-rm --recursive --force -- "${root}/etc" "${root}/run" "${root}/var"
   mkdir --parents -- "${root}/etc" "${root}/run"
@@ -103,14 +110,33 @@ systemctl --root="${root}" mask --runtime "${unit}" 2>/dev/null
 new_preset
 remount_secure_apply_preset
 debhelper_code
+assert_state 'masked-runtime'
 systemctl --root="${root}" unmask --runtime "${unit}" 2>/dev/null
 [ -L "${link}" ] || fail 'the upgrade disabled an enabled service that was masked.'
+
+older_version
+systemctl --root="${root}" enable --runtime "${unit}" 2>/dev/null
+assert_state 'enabled-runtime'
+new_preset
+remount_secure_apply_preset
+debhelper_code
+[ -L "${link}" ] || fail 'the upgrade did not enable a service that was enabled until reboot.'
+
+older_version
+new_preset
+## systemctl fails.
+DPKG_ROOT="${test_dir}/missing" remount_secure_apply_preset
+debhelper_code
+remount_secure_apply_preset
+debhelper_code
+[ -L "${link}" ] || fail 'the upgrade after one with a failed query did not enable the service.'
 
 older_version
 systemctl --root="${root}" mask "${unit}" 2>/dev/null
 new_preset
 remount_secure_apply_preset
 debhelper_code
+assert_state 'masked'
 systemctl --root="${root}" unmask "${unit}" 2>/dev/null
 remount_secure_apply_preset
 debhelper_code
