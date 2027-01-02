@@ -7,8 +7,8 @@
 
 ## An upgrade from a version that shipped remount-secure.service disabled enables it once.
 ##
-## Real deb-systemd-helper, systemctl, unit and preset file, in a temporary root. The postinst
-## is not source-able, so the function is extracted and its state folder moved to that root.
+## Real helper-scripts script, deb-systemd-helper, systemctl, unit and preset file, in a
+## temporary root.
 
 set -o errexit
 set -o nounset
@@ -20,6 +20,7 @@ export LC_ALL=C
 
 : "${SECURITY_MISC_REPO:?set it to a security-misc checkout}"
 unit='remount-secure.service'
+helper="${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/systemd-preset-disable-removed"
 
 test_dir="$(mktemp --directory)"
 cleanup_handler() {
@@ -43,14 +44,10 @@ fail() {
   exit 1
 }
 
-function_file="${test_dir}/function.bsh"
-sed --quiet '/^remount_secure_apply_preset() {$/,/^}$/p' \
-  -- "${SECURITY_MISC_REPO}/debian/security-misc-shared.postinst" \
-  | sed "s#/var/lib/security-misc#${root}/var/lib/security-misc#g" > "${function_file}"
-# shellcheck disable=SC1090
-source "${function_file}"
-declare -F remount_secure_apply_preset >/dev/null \
-  || fail 'the postinst has no function remount_secure_apply_preset.'
+grep --quiet --line-regexp --fixed-strings -- \
+  "/usr/libexec/helper-scripts/systemd-preset-disable-removed ${unit}" \
+  "${SECURITY_MISC_REPO}/debian/security-misc-shared.postinst" \
+  || fail 'the postinst does not call systemd-preset-disable-removed.'
 
 ## What dh_installsystemd generates (debhelper autoscripts/postinst-systemd-enable).
 debhelper_code() {
@@ -84,14 +81,14 @@ new_preset() {
 older_version
 new_preset
 debhelper_code
-[ ! -L "${link}" ] || fail 'control: enabled without the function, so this test proves nothing.'
+[ ! -L "${link}" ] || fail 'control: enabled without the script, so this test proves nothing.'
 
-remount_secure_apply_preset
+"${helper}" "${unit}"
 debhelper_code
 [ -L "${link}" ] || fail 'the upgrade did not enable the service.'
 
 systemctl --root="${root}" disable "${unit}" 2>/dev/null
-remount_secure_apply_preset
+"${helper}" "${unit}"
 debhelper_code
 [ ! -L "${link}" ] || fail 'a later upgrade enabled the service that the administrator disabled.'
 
@@ -100,7 +97,7 @@ mkdir --parents -- "${root}/etc/systemd/system-preset"
 printf '%s\n' 'disable *' > "${root}/etc/systemd/system-preset/00-local.preset"
 systemctl --root="${root}" enable "${unit}" 2>/dev/null
 new_preset
-remount_secure_apply_preset
+"${helper}" "${unit}"
 debhelper_code
 [ -L "${link}" ] || fail 'the upgrade disabled the service that the administrator enabled.'
 
@@ -108,7 +105,7 @@ older_version
 systemctl --root="${root}" enable "${unit}" 2>/dev/null
 systemctl --root="${root}" mask --runtime "${unit}" 2>/dev/null
 new_preset
-remount_secure_apply_preset
+"${helper}" "${unit}"
 debhelper_code
 assert_state 'masked-runtime'
 systemctl --root="${root}" unmask --runtime "${unit}" 2>/dev/null
@@ -118,27 +115,27 @@ older_version
 systemctl --root="${root}" enable --runtime "${unit}" 2>/dev/null
 assert_state 'enabled-runtime'
 new_preset
-remount_secure_apply_preset
+"${helper}" "${unit}"
 debhelper_code
 [ -L "${link}" ] || fail 'the upgrade did not enable a service that was enabled until reboot.'
 
 older_version
 new_preset
 ## systemctl fails.
-DPKG_ROOT="${test_dir}/missing" remount_secure_apply_preset
+DPKG_ROOT="${test_dir}/missing" "${helper}" "${unit}"
 debhelper_code
-remount_secure_apply_preset
+"${helper}" "${unit}"
 debhelper_code
 [ -L "${link}" ] || fail 'the upgrade after one with a failed query did not enable the service.'
 
 older_version
 systemctl --root="${root}" mask "${unit}" 2>/dev/null
 new_preset
-remount_secure_apply_preset
+"${helper}" "${unit}"
 debhelper_code
 assert_state 'masked'
 systemctl --root="${root}" unmask "${unit}" 2>/dev/null
-remount_secure_apply_preset
+"${helper}" "${unit}"
 debhelper_code
 [ -L "${link}" ] || fail 'the upgrade after the unmask did not enable the service.'
 
