@@ -365,6 +365,11 @@ check_architecture 'linux-amd64' 'amd64' 'archpkg_1.0-1_amd64.deb'
 check_architecture 'linux-any' 'arm64' 'archpkg_1.0-1_arm64.deb'
 check_architecture 'hurd-any' 'amd64' ''
 check_architecture 'linux-amd64' 'arm64' ''
+## The requested target counts, not the one in the environment.
+export DEB_HOST_ARCH='amd64'
+check_architecture 'arm64' 'arm64' 'archpkg_1.0-1_arm64.deb'
+check_architecture 'amd64' 'arm64' ''
+unset DEB_HOST_ARCH
 
 for bad_field in 'amd46' 'amd64 amr64'; do
    arch_rc=0

@@ -136,6 +136,29 @@ else
    notok "directory-output skip: rc=${RUN_RC} out='${RUN_OUT}'"
 fi
 
+## --- escaped mountinfo paths --------------------------------------------------
+## The kernel writes a space as '\040' and a backslash as '\134'. A digit after the escape
+## belongs to the name. mksquashfs is replaced by a stub that prints its source folder.
+source_shim_dir="${test_dir}/sourceshim"
+mkdir -- "${source_shim_dir}"
+# shellcheck disable=SC2016  # literal in the emitted stub, expanded when it runs
+printf '%s\n' '#!/bin/bash' 'printf "%s\n" "SOURCE=[$1]"' > "${source_shim_dir}/mksquashfs"
+chmod 0755 -- "${source_shim_dir}/mksquashfs"
+upper_dir="${test_dir}/upper 1\\x"
+mkdir -- "${upper_dir}"
+printf '%s\n' \
+   "100 1 0:50 / /mnt/disk\\0401\\134x rw,relatime - overlay overlay rw,lowerdir=/lower,upperdir=${test_dir}/upper\\0401\\134x,workdir=/work" \
+   > "${test_dir}/mountinfo"
+RUN_RC=0
+RUN_OUT="$(PATH="${source_shim_dir}:${PATH}" \
+   AUGMENT_SQUASHFS_PACK_MOUNTINFO="${test_dir}/mountinfo" /usr/bin/bash "${subject}" \
+   --from-overlay '/mnt/disk 1\x' --output "${test_dir}/escaped.squashfs" 2>&1)" || RUN_RC=$?
+if [[ "${RUN_OUT}" == *"SOURCE=[${upper_dir}"* ]]; then
+   ok "escaped mountinfo paths are decoded"
+else
+   notok "escaped mountinfo paths: rc=${RUN_RC} out='${RUN_OUT}'"
+fi
+
 ## --- finding 3: mksquashfs -exit-on-error (static) --------------------------
 if grep --quiet --fixed-strings -- '-exit-on-error' "${subject}"; then
    ok "mksquashfs invocation carries -exit-on-error"
