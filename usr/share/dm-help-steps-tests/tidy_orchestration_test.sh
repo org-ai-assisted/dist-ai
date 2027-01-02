@@ -255,84 +255,79 @@ fi
 ## Restore the pristine fixture for the later cases.
 safe-rm --recursive --force -- "${super}/packages"
 
-## --- Review ranges (CANARY): an apply run records the old + new 'ai' tips --------------
-## The 'rereview' skill reviews what a tidy absorbed, so the old tip must survive the run.
-## The remaster stub moves the submodule's local 'ai', as a real remaster does.
-## A dm-tidy without the recording writes no file -> these FAIL.
-review_dir="${super}/.git/dm-tidy"
-review_files() { find "${review_dir}" -type f -name 'review-*' 2>/dev/null || true; }
-review_ref="refs/heads/ai"
+## --- Review ranges (CANARY): unreviewed commits stay listed until they are reviewed ------
+## 'refs/dm-tidy/reviewed' holds the last reviewed commit; only the 'rereview' skill advances
+## it. The remaster stub publishes a commit, as a real remaster does.
+reviewed_ref="refs/dm-tidy/reviewed"
+review_local="refs/heads/ai"
 review_tracking="refs/remotes/org-ai-assisted/ai"
 review_old="$(gitq -C "${super}/sub" rev-parse HEAD)"
 review_new="$(gitq -C "${super}/sub" commit-tree "HEAD^{tree}" -p HEAD -m "absorbed")"
-## Already fetched before the run: recording the tracking ref instead would miss the move.
-gitq -C "${super}/sub" update-ref "${review_tracking}" "${review_new}"
-safe-rm --recursive --force -- "${review_dir}"
+review_expect="sub"$'\t'"${review_old}"$'\t'"${review_new}"
+reviewed_drop() {
+   gitq -C "${super}" update-ref -d "${reviewed_ref}"
+   gitq -C "${super}/sub" update-ref -d "${reviewed_ref}"
+}
+review_list() { "${tool}" --dir "${super}" --review-ranges 2>&1 || true; }
 {
    printf '%s\n' '#!/bin/bash'
-   printf '%s\n' "cat -- '${review_dir}'/review-*.tsv > '${workspace}/review_before'"
-   printf '%s\n' "git -C '${super}/sub' update-ref '${review_ref}' '${review_new}'"
+   printf '%s\n' "git -C '${super}/sub' rev-parse --verify '${reviewed_ref}' > '${workspace}/reviewed_before'"
+   printf '%s\n' "git -C '${super}/sub' update-ref '${review_tracking}' '${review_new}'"
    # shellcheck disable=SC2016
    printf '%s\n' 'exit "${REMASTER_RC:-0}"'
-} > "${stubs}/REMASTER_MOVES"
-chmod +x -- "${stubs}/REMASTER_MOVES"
-review_expect="sub"$'\t'"${review_old}"$'\t'"${review_new}"
+} > "${stubs}/REMASTER_PUBLISHES"
+chmod +x -- "${stubs}/REMASTER_PUBLISHES"
 
-run_tidy DM_TIDY_REMASTER_ALL="${stubs}/REMASTER_MOVES" --dir "${super}"
-if [ "${tidy_rc}" -eq 0 ] && [ "$(cat -- "${review_dir}"/review-*.tsv)" = "${review_expect}" ]; then
-   pass "an apply run records exactly the moved 'ai', old and new sha, even when fetched earlier"
-else
-   fail "review ranges wrong; rc=${tidy_rc} files:<<<$(review_files)>>> expected:<<<${review_expect}>>>"
-fi
-if grep --quiet --fixed-strings -- "sub"$'\t'"${review_old}" "${workspace}/review_before"; then
-   pass "the old tip is on disk before the remaster mutates anything"
-else
-   fail "old tip not recorded before the remaster; got:<<<$(cat -- "${workspace}/review_before")>>>"
-fi
-if [ -n "$(review_files)" ] && grep --quiet --fixed-strings -- "$(review_files)" "${tidy_out}"; then
-   pass "the summary names the review-ranges file"
-else
-   fail "summary does not name the review-ranges file; out:<<<$(cat -- "${tidy_out}")>>>"
-fi
-
-## A failed remaster may already have published some repos: the ranges must survive it.
-safe-rm --recursive --force -- "${review_dir}"
-gitq -C "${super}/sub" update-ref "${review_ref}" "${review_old}"
-run_tidy DM_TIDY_REMASTER_ALL="${stubs}/REMASTER_MOVES" REMASTER_RC=1 --dir "${super}"
-if [ "${tidy_rc}" -eq 1 ] && [ "$(cat -- "${review_dir}"/review-*.tsv)" = "${review_expect}" ]; then
-   pass "an aborted run still records the tips it moved"
-else
-   fail "aborted run lost its review ranges; rc=${tidy_rc} files:<<<$(review_files)>>>"
-fi
-
-## A dirty or diverged submodule is published while its local 'ai' stays behind.
-safe-rm --recursive --force -- "${review_dir}"
-gitq -C "${super}/sub" update-ref "${review_ref}" "${review_old}"
-run_tidy --dir "${super}"
-if [ "${tidy_rc}" -eq 0 ] && [ "$(cat -- "${review_dir}"/review-*.tsv)" = "${review_expect}" ]; then
-   pass "commits published without the local 'ai' following are recorded"
-else
-   fail "published-only move not recorded; rc=${tidy_rc} files:<<<$(review_files)>>>"
-fi
-gitq -C "${super}/sub" update-ref "${review_ref}" "${review_new}"
-
-## No moved tip, and a dry run: no file, so every file present means work to review.
-safe-rm --recursive --force -- "${review_dir}"
-run_tidy --dir "${super}"
-if [ "${tidy_rc}" -eq 0 ] && [ -z "$(review_files)" ]; then
-   pass "a run that moves no tip leaves no review-ranges file"
-else
-   fail "no-op run left a review-ranges file; rc=${tidy_rc} files:<<<$(review_files)>>>"
-fi
+reviewed_drop
 run_tidy --dry-run --dir "${super}"
-if [ "${tidy_rc}" -eq 0 ] && [ -z "$(review_files)" ]; then
-   pass "--dry-run leaves no review-ranges file"
+if [ "${tidy_rc}" -eq 0 ] && [ -z "$(gitq -C "${super}/sub" for-each-ref "${reviewed_ref}")" ]; then
+   pass "--dry-run creates no reviewed ref"
 else
-   fail "--dry-run left a review-ranges file; rc=${tidy_rc} files:<<<$(review_files)>>>"
+   fail "--dry-run wrote the reviewed ref; rc=${tidy_rc}"
+fi
+
+## The remaster fails after publishing, and the local 'ai' does not follow (blocked submodule).
+run_tidy DM_TIDY_REMASTER_ALL="${stubs}/REMASTER_PUBLISHES" REMASTER_RC=1 --dir "${super}"
+if [ "${tidy_rc}" -eq 1 ] && [ "$(cat -- "${workspace}/reviewed_before")" = "${review_old}" ]; then
+   pass "the old commit is recorded before the remaster mutates anything"
+else
+   fail "old commit not recorded first; rc=${tidy_rc} got:<<<$(cat -- "${workspace}/reviewed_before")>>>"
+fi
+if [ "$(review_list)" = "${review_expect}" ]; then
+   pass "--review-ranges lists exactly the published commits, old and new sha, after an abort"
+else
+   fail "review ranges wrong; got:<<<$(review_list)>>> expected:<<<${review_expect}>>>"
+fi
+
+## Caught up by hand, then tidied again: still unreviewed.
+gitq -C "${super}/sub" update-ref "${review_local}" "${review_new}"
+run_tidy --dir "${super}"
+if [ "${tidy_rc}" -eq 0 ] && [ "$(review_list)" = "${review_expect}" ] \
+   && grep --quiet -- '1 repo(s) with unreviewed commits' "${tidy_out}"; then
+   pass "a later run keeps and reports the unreviewed commits"
+else
+   fail "a later run lost the unreviewed commits; rc=${tidy_rc} got:<<<$(review_list)>>>"
+fi
+gitq -C "${super}/sub" update-ref "${reviewed_ref}" "${review_new}"
+if [ -z "$(review_list)" ]; then
+   pass "commits marked as reviewed are no longer listed"
+else
+   fail "reviewed commits still listed; got:<<<$(review_list)>>>"
+fi
+
+## An upstream-only submodule has no 'ai': its checked-out pin counts.
+gitq -C "${super}/sub" checkout --quiet --detach "${review_new}"
+gitq -C "${super}/sub" update-ref -d "${review_tracking}"
+gitq -C "${super}/sub" branch --quiet -D ai
+gitq -C "${super}/sub" update-ref "${reviewed_ref}" "${review_old}"
+if [ "$(review_list)" = "${review_expect}" ]; then
+   pass "a moved pin of a submodule without an 'ai' is listed"
+else
+   fail "moved pin not listed; got:<<<$(review_list)>>>"
 fi
 ## Restore the pristine fixture for the later cases.
-gitq -C "${super}/sub" update-ref "${review_ref}" "${review_old}"
-gitq -C "${super}/sub" update-ref -d "${review_tracking}"
+gitq -C "${super}/sub" checkout --quiet -b ai "${review_old}"
+reviewed_drop
 
 ## --- Case 1c-1f: tree-content (dm-check-unicode) classification -------------------
 ## dm-check-unicode exits 1 WITH output on a real defect -> per-repo BLOCKED (exit 3)

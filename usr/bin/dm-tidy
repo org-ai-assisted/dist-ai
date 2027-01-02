@@ -56,14 +56,14 @@
 ## sweep-aborting exit code into a clear per-tree verdict with the offending paths named.
 ##
 ## REVIEW RANGES. A tidy absorbs commits nobody here has reviewed (upstream, contributor
-## branches). Every apply run records the old and new 'ai' of each repo in
-## '<git dir>/dm-tidy/review-<UTC time>-<pid>.tsv', so the 'rereview' skill can review
-## exactly what the run brought in. Columns: path, old sha, new sha.
-## Written BEFORE the first mutation: a killed run leaves every path with its old sha only.
-## A run that moved nothing leaves no file.
+## branches). Each repo keeps the last reviewed commit in the ref 'refs/dm-tidy/reviewed':
+## an apply run creates a missing one BEFORE the first mutation, and only the 'rereview'
+## skill advances it. Whatever lies beyond it is unreviewed, however it arrived: an aborted
+## or killed run, an earlier fetch and a fast-forward by hand lose nothing.
+## '--review-ranges' lists them as '<path> TAB <old sha> TAB <new sha>' and changes nothing.
 ##
 ## Usage:
-##   dm-tidy [--dir <checkout>] [--dry-run]
+##   dm-tidy [--dir <checkout>] [--dry-run | --review-ranges]
 ##
 ## Exit: 0 tidy/nothing | 3 done but some repo needs a human (blocked) |
 ##       1 a mutating step failed | 2 usage / not a derivative-maker checkout.
@@ -133,6 +133,7 @@ EXPECTED_REMOTES=( "${FORK_REMOTE}" "ArrayBolt3" )
 
 source_dir=""
 dry_run="false"
+review_ranges_only="false"
 
 while [ "$#" -gt 0 ]; do
    case "$1" in
@@ -149,6 +150,10 @@ while [ "$#" -gt 0 ]; do
          dry_run="true"
          shift
          ;;
+      --review-ranges)
+         review_ranges_only="true"
+         shift
+         ;;
       -h|--help)
          printf '%s\n' \
             "Bring derivative-maker (parent + every submodule) to the clean ideal state:" \
@@ -156,10 +161,11 @@ while [ "$#" -gt 0 ]; do
             "-> pin gitlinks + mirror to master + push -> verify the object store, in the" \
             "one sound order." \
             "" \
-            "Usage: ${0##*/} [--dir <checkout>] [--dry-run]" \
+            "Usage: ${0##*/} [--dir <checkout>] [--dry-run | --review-ranges]" \
             "" \
             "  --dir      the derivative-maker parent (or a submodule of it); default: cwd" \
             "  --dry-run  run every phase in its own dry-run mode; make no push/commit" \
+            "  --review-ranges  only list the unreviewed commits: path, old sha, new sha" \
             "" \
             "Exit: 0 tidy/nothing | 3 done but a repo needs a human (blocked) |" \
             "      1 a mutating step failed | 2 usage / not a derivative-maker checkout."
@@ -938,64 +944,68 @@ phase_mergecheck() {
    mergecheck_scrub_refs
 }
 
-## Review ranges (see the header): from the LOCAL 'ai' before the run to the PUBLISHED 'ai'
-## after it. Any fetch (a --dry-run too) advances the tracking ref, so it cannot be the old
-## side; a dirty or diverged submodule is published without its local 'ai' following, so
-## that cannot be the new side. 'ai' contains 'master', so it covers both.
-review_file=""
-declare -A review_old_tips=()
+## Review ranges (see the header).
+REVIEWED_REF="refs/dm-tidy/reviewed"
 
-## Print the sha of ref $2 in submodule path $1 ('.' = parent), or nothing. The '.git' test
-## keeps 'git -C' from ascending to the parent in an uninitialized submodule.
+## Print the first of the refs $2.. that exists in submodule path $1 ('.' = parent), as a sha.
+## The '.git' test keeps 'git -C' from ascending to the parent in an uninitialized submodule.
 review_tip() {
-   [ -n "$1" ] && [ -e "${top}/$1/.git" ] || return 0
-   git -C "${top}/$1" rev-parse --verify --quiet "$2" || true
+   local path="$1" ref
+   shift
+   [ -n "${path}" ] && [ -e "${top}/${path}/.git" ] || return 0
+   for ref in "$@"; do
+      if git -C "${top}/${path}" rev-parse --verify --quiet "${ref}^{commit}"; then
+         return 0
+      fi
+   done
 }
 
-## Failing to write the old tips stops the run here, before anything is mutated.
+## Failing to create a ref stops the run here, before anything is mutated.
 review_ranges_begin() {
-   local git_dir path sha
+   local path sha
    [ "${dry_run}" = "false" ] || return 0
    ## A malformed .gitmodules is reported by phase_remotes, which aborts the mutations.
-   read_submodule_paths || true
-   git_dir="$( git -C "${top}" rev-parse --path-format=absolute --git-common-dir )"
-   mkdir --parents -- "${git_dir}/dm-tidy"
-   review_file="${git_dir}/dm-tidy/review-$( date --utc '+%Y%m%dT%H%M%SZ' )-$$.tsv"
+   read_submodule_paths || return 0
    for path in "." "${submodule_path_list[@]}"; do
-      sha="$( review_tip "${path}" "refs/heads/${AI_BRANCH}" )"
-      ## No 'ai' (upstream-only): a move shows as a gitlink change in the parent's range.
+      [ -z "$( review_tip "${path}" "${REVIEWED_REF}" )" ] || continue
+      sha="$( review_tip "${path}" "refs/heads/${AI_BRANCH}" HEAD )"
       [ -n "${sha}" ] || continue
-      review_old_tips["${path}"]="${sha}"
-      printf '%s\n' "${path}"$'\t'"${sha}"
-   done > "${review_file}"
+      git -C "${top}/${path}" update-ref "${REVIEWED_REF}" "${sha}"
+   done
 }
 
-## Reduce the record to the repos whose published 'ai' has commits the old tip lacks.
-review_ranges_finish() {
-   local path old new moved=()
-   [ -n "${review_file}" ] || return 0
+## The published 'ai' contains 'master'. A submodule without any 'ai' (upstream-only) is
+## moved by its gitlink, so its HEAD counts.
+review_ranges_list() {
+   local path old new
+   read_submodule_paths || return 1
    for path in "." "${submodule_path_list[@]}"; do
-      [ -n "${path}" ] || continue
-      old="${review_old_tips["${path}"]:-}"
+      old="$( review_tip "${path}" "${REVIEWED_REF}" )"
       [ -n "${old}" ] || continue
-      new="$( review_tip "${path}" "refs/remotes/${FORK_REMOTE}/${AI_BRANCH}" )"
-      [ -n "${new}" ] || continue
+      new="$( review_tip "${path}" "refs/remotes/${FORK_REMOTE}/${AI_BRANCH}" "refs/heads/${AI_BRANCH}" HEAD )"
       ! git -C "${top}/${path}" merge-base --is-ancestor "${new}" "${old}" || continue
-      moved+=( "${path}"$'\t'"${old}"$'\t'"${new}" )
+      printf '%s\n' "${path}"$'\t'"${old}"$'\t'"${new}"
    done
-   if [ "${#moved[@]}" -eq 0 ]; then
-      safe-rm --force -- "${review_file}"
-      record "7 review-ranges" "none (nothing new on any published '${AI_BRANCH}')"
-      return 0
-   fi
-   if ! printf '%s\n' "${moved[@]}" > "${review_file}.new" \
-      || ! mv --force -- "${review_file}.new" "${review_file}"; then
-      record "7 review-ranges" "ERROR (cannot write the new tips; the old ones are in ${review_file})"
+}
+
+review_ranges_report() {
+   local ranges
+   if ! ranges="$( review_ranges_list )"; then
+      record "7 review-ranges" "ERROR (cannot parse '${top}/.gitmodules')"
       any_error="true"
       return 0
    fi
-   record "7 review-ranges" "${#moved[@]} '${AI_BRANCH}' range(s) to review with the 'rereview' skill: ${review_file}"
+   if [ -z "${ranges}" ]; then
+      record "7 review-ranges" "none"
+      return 0
+   fi
+   record "7 review-ranges" "$( wc --lines <<< "${ranges}" ) repo(s) with unreviewed commits: use the 'rereview' skill (list: ${0##*/} --review-ranges)"
 }
+
+if [ "${review_ranges_only}" = "true" ]; then
+   review_ranges_list || die 1 "cannot parse '${top}/.gitmodules'."
+   exit 0
+fi
 
 ## Record a phase's wall-clock into phase_timings. The phase CALLS below stay LITERAL
 ## (not dispatched through a '"$@"' wrapper) so shellcheck still sees each phase invoked
@@ -1020,7 +1030,7 @@ phase_start="${SECONDS}" ; phase_fsck            ; mark fsck
 ## mergecheck is read-only + informational: always run it.
 phase_start="${SECONDS}" ; phase_mergecheck      ; mark mergecheck
 ## After an abort too: an earlier phase may already have published.
-review_ranges_finish
+review_ranges_report
 
 ## --- Summary ---------------------------------------------------------------------
 mode_label="apply"
