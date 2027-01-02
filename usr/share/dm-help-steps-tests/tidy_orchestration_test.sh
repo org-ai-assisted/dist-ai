@@ -305,6 +305,17 @@ else
    fail "aborted run lost its review ranges; rc=${tidy_rc} files:<<<$(review_files)>>>"
 fi
 
+## A dirty or diverged submodule is published while its local 'ai' stays behind.
+safe-rm --recursive --force -- "${review_dir}"
+gitq -C "${super}/sub" update-ref "${review_ref}" "${review_old}"
+run_tidy --dir "${super}"
+if [ "${tidy_rc}" -eq 0 ] && [ "$(cat -- "${review_dir}"/review-*.tsv)" = "${review_expect}" ]; then
+   pass "commits published without the local 'ai' following are recorded"
+else
+   fail "published-only move not recorded; rc=${tidy_rc} files:<<<$(review_files)>>>"
+fi
+gitq -C "${super}/sub" update-ref "${review_ref}" "${review_new}"
+
 ## No moved tip, and a dry run: no file, so every file present means work to review.
 safe-rm --recursive --force -- "${review_dir}"
 run_tidy --dir "${super}"

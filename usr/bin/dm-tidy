@@ -56,9 +56,9 @@
 ## sweep-aborting exit code into a clear per-tree verdict with the offending paths named.
 ##
 ## REVIEW RANGES. A tidy absorbs commits nobody here has reviewed (upstream, contributor
-## branches). Every apply run records the local 'ai' tip of each repo in
+## branches). Every apply run records the old and new 'ai' of each repo in
 ## '<git dir>/dm-tidy/review-<UTC time>-<pid>.tsv', so the 'rereview' skill can review
-## exactly what the run brought in. Columns: path, old sha, new sha ('none' = no 'ai').
+## exactly what the run brought in. Columns: path, old sha, new sha.
 ## Written BEFORE the first mutation: a killed run leaves every path with its old sha only.
 ## A run that moved nothing leaves no file.
 ##
@@ -938,25 +938,23 @@ phase_mergecheck() {
    mergecheck_scrub_refs
 }
 
-## Review ranges (see the header). Read from the LOCAL 'ai': it moves only when work is
-## absorbed here, while any fetch (a --dry-run too) advances a remote-tracking ref and would
-## hide the commits from the next run. 'ai' contains 'master', so it covers both.
+## Review ranges (see the header): from the LOCAL 'ai' before the run to the PUBLISHED 'ai'
+## after it. Any fetch (a --dry-run too) advances the tracking ref, so it cannot be the old
+## side; a dirty or diverged submodule is published without its local 'ai' following, so
+## that cannot be the new side. 'ai' contains 'master', so it covers both.
 review_file=""
 declare -A review_old_tips=()
 
-## Print the local 'ai' sha of submodule path $1 ('.' = parent), or 'none'. The '.git' test
+## Print the sha of ref $2 in submodule path $1 ('.' = parent), or nothing. The '.git' test
 ## keeps 'git -C' from ascending to the parent in an uninitialized submodule.
 review_tip() {
-   local sha=""
-   if [ -e "${top}/$1/.git" ]; then
-      sha="$( git -C "${top}/$1" rev-parse --verify --quiet "refs/heads/${AI_BRANCH}" || true )"
-   fi
-   printf '%s\n' "${sha:-none}"
+   [ -n "$1" ] && [ -e "${top}/$1/.git" ] || return 0
+   git -C "${top}/$1" rev-parse --verify --quiet "$2" || true
 }
 
 ## Failing to write the old tips stops the run here, before anything is mutated.
 review_ranges_begin() {
-   local git_dir path
+   local git_dir path sha
    [ "${dry_run}" = "false" ] || return 0
    ## A malformed .gitmodules is reported by phase_remotes, which aborts the mutations.
    read_submodule_paths || true
@@ -964,24 +962,30 @@ review_ranges_begin() {
    mkdir --parents -- "${git_dir}/dm-tidy"
    review_file="${git_dir}/dm-tidy/review-$( date --utc '+%Y%m%dT%H%M%SZ' )-$$.tsv"
    for path in "." "${submodule_path_list[@]}"; do
-      review_old_tips["${path}"]="$( review_tip "${path}" )"
-      printf '%s\n' "${path}"$'\t'"${review_old_tips["${path}"]}"
+      sha="$( review_tip "${path}" "refs/heads/${AI_BRANCH}" )"
+      ## No 'ai' (upstream-only): a move shows as a gitlink change in the parent's range.
+      [ -n "${sha}" ] || continue
+      review_old_tips["${path}"]="${sha}"
+      printf '%s\n' "${path}"$'\t'"${sha}"
    done > "${review_file}"
 }
 
-## Reduce the record to the tips that moved, each with its new sha.
+## Reduce the record to the repos whose published 'ai' has commits the old tip lacks.
 review_ranges_finish() {
    local path old new moved=()
    [ -n "${review_file}" ] || return 0
    for path in "." "${submodule_path_list[@]}"; do
-      old="${review_old_tips["${path}"]:-none}"
-      new="$( review_tip "${path}" )"
-      [ "${old}" != "${new}" ] || continue
+      [ -n "${path}" ] || continue
+      old="${review_old_tips["${path}"]:-}"
+      [ -n "${old}" ] || continue
+      new="$( review_tip "${path}" "refs/remotes/${FORK_REMOTE}/${AI_BRANCH}" )"
+      [ -n "${new}" ] || continue
+      ! git -C "${top}/${path}" merge-base --is-ancestor "${new}" "${old}" || continue
       moved+=( "${path}"$'\t'"${old}"$'\t'"${new}" )
    done
    if [ "${#moved[@]}" -eq 0 ]; then
       safe-rm --force -- "${review_file}"
-      record "7 review-ranges" "none (no local '${AI_BRANCH}' moved)"
+      record "7 review-ranges" "none (nothing new on any published '${AI_BRANCH}')"
       return 0
    fi
    if ! printf '%s\n' "${moved[@]}" > "${review_file}.new" \
@@ -990,7 +994,7 @@ review_ranges_finish() {
       any_error="true"
       return 0
    fi
-   record "7 review-ranges" "${#moved[@]} moved '${AI_BRANCH}' to review with the 'rereview' skill: ${review_file}"
+   record "7 review-ranges" "${#moved[@]} '${AI_BRANCH}' range(s) to review with the 'rereview' skill: ${review_file}"
 }
 
 ## Record a phase's wall-clock into phase_timings. The phase CALLS below stay LITERAL
