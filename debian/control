@@ -25,6 +25,8 @@ Architecture: all
 Depends: ${misc:Depends},
  bash (>= 4),
  btrfs-progs,
+ e2fsprogs,
+ fdisk,
  python3,
  python3-venv,
  python3-apt,
