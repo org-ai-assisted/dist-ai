@@ -113,6 +113,12 @@ for bad in 'bogus' '9'; do
   assert_contains "bad arg '${bad}'" "${out}" 'unexpected argument'
 done
 
+## The same after '--', where a level would otherwise be ignored silently.
+rc=0
+out="$(bash -- "${rs_bin}" --check -- 0 2>&1)" || rc=$?
+[ "${rc}" -ne 0 ] || fail "an argument after '--' should fail but exited 0."
+assert_contains "argument after '--'" "${out}" 'unexpected argument'
+
 ## No explicit level: resolve from the drop-in config / cmdline. A fake cmdline
 ## file is injected so the test does not depend on the host's real /proc/cmdline.
 tmp_cmdline="$(mktemp -t rs-parse-cmdline.XXXXXX)"
