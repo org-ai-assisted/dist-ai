@@ -20,7 +20,7 @@ source "$(dirname -- "$(readlink --canonicalize -- "$0")")/root-test-lib.bash"
 enter_namespace "$@"
 start_compositor 21
 
-askpass='/usr/libexec/helper-scripts/sudo-askpass-gui'
+askpass=( '/usr/libexec/helper-scripts/sudo-askpass-gui' 'Password: ' )
 
 ## Usage: ask TEXT KEY COMMAND [ARGUMENT...]
 ## Runs the command and answers its password prompt. Sets exit_code. Output in
@@ -37,15 +37,15 @@ ask() {
   wait "${command_pid}" || exit_code="$?"
 }
 
-ask "${test_password}" Return "${askpass}"
+ask "${test_password}" Return "${askpass[@]}"
 check_eq "${exit_code}" '0' 'password: exit code'
 check_eq "$(cat /run/test/stdout)" "${test_password}" 'password: on standard output'
 
 non_ascii=$'p\xc3\xa4ssw\xc3\xb6rd'
-ask "${non_ascii}" Return "${askpass}"
+ask "${non_ascii}" Return "${askpass[@]}"
 check_eq "$(cat /run/test/stdout)" "${non_ascii}" 'non-ASCII password: on standard output'
 
-ask 'not sent' Escape "${askpass}"
+ask 'not sent' Escape "${askpass[@]}"
 check 'cancel: exit code is not 0' ended_with_error "${exit_code}"
 check_eq "$(cat /run/test/stdout)" '' 'cancel: nothing on standard output'
 
@@ -68,6 +68,8 @@ new_prompt() {
 first_prompt_pid='none'
 check 'sudo: the prompt opens' wait_until new_prompt
 first_prompt_pid="$(pgrep --newest --exact yad)" || true
+check 'sudo: the dialog shows the prompt of sudo' \
+  grep --quiet --fixed-strings -- "[sudo] password for ${test_account}:" "/proc/${first_prompt_pid}/cmdline"
 answer_prompt 'wrong' Return || fail 'the prompt opens'
 check 'sudo, wrong password: the prompt closes' wait_until test ! -e "/proc/${first_prompt_pid}"
 check 'sudo, wrong password: the prompt opens again' wait_until new_prompt
