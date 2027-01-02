@@ -57,10 +57,11 @@
 ##
 ## REVIEW RANGES. A tidy absorbs commits nobody here has reviewed (upstream, contributor
 ## branches). Each repo keeps the last reviewed commit in the ref 'refs/dm-tidy/reviewed':
-## an apply run creates a missing one BEFORE the first mutation, and only the 'rereview'
-## skill advances it. Whatever lies beyond it is unreviewed, however it arrived: an aborted
+## the first apply run creates them BEFORE its first mutation, and only the 'rereview'
+## skill advances them. Whatever lies beyond it is unreviewed, however it arrived: an aborted
 ## or killed run, an earlier fetch and a fast-forward by hand lose nothing.
-## '--review-ranges' lists them as '<path> TAB <old sha> TAB <new sha>' and changes nothing.
+## '--review-ranges' lists them as '<path> TAB <old sha> TAB <new sha>' and changes nothing;
+## old = 'none' for a repo without the ref, i.e. one that nobody has reviewed yet.
 ##
 ## Usage:
 ##   dm-tidy [--dir <checkout>] [--dry-run | --review-ranges]
@@ -490,6 +491,26 @@ compute_ram_capped_jobs() {
    printf '%s' "${cap}"
 }
 
+## Is submodule path $1 an initialized repo strictly below 'top'? Rejects an escaping or equal
+## path ('..', '.', a symlink), and an uninitialized submodule, whose 'git -C' would ASCEND to
+## the parent. realpath resolves symlinks too.
+submodule_contained() {
+   local sub="${top}/$1" sub_real top_real
+   [ -n "$1" ] || return 1
+   ## Fallback to a literal 'top' (never empty) so the descendant test cannot fail OPEN.
+   top_real="$( realpath --canonicalize-missing -- "${top}" 2>/dev/null || printf '%s' "${top}" )"
+   sub_real="$( realpath --canonicalize-missing -- "${sub}" 2>/dev/null || true )"
+   case "${sub_real}" in
+      "${top_real}"/?* )
+         ;;
+      * )
+         return 1
+         ;;
+   esac
+   { [ -d "${sub}/.git" ] || [ -f "${sub}/.git" ]; } || return 1
+   git -C "${sub}" rev-parse --git-dir >/dev/null 2>&1
+}
+
 ## Phase 1.5: hoist the pipeline's network to the FRONT. The remaster, mirror and
 ## submodule-sync phases each FETCH the same fork/trixie tips on demand, so the run
 ## interleaves network (fetch) with compute (merge-tree) and re-downloads the same objects
@@ -537,29 +558,13 @@ phase_prefetch() {
 
    ## ai-workflow repos: the parent plus every CONTAINED, initialized submodule carrying a local
    ## 'ai' (the exact set the downstream phases fetch; upstream-only submodules have no 'ai' work).
-   local repos=() path sub sub_real top_real sub_rc=0
-   ## Fallback to a literal 'top' (never empty) so the descendant test cannot fail OPEN.
-   top_real="$( realpath --canonicalize-missing -- "${top}" 2>/dev/null || printf '%s' "${top}" )"
+   local repos=() path sub sub_rc=0
    repos+=( "${top}" )
    read_submodule_paths || sub_rc="$?"
    if [ "${sub_rc}" -eq 0 ]; then
       for path in "${submodule_path_list[@]}"; do
-         [ -n "${path}" ] || continue
+         submodule_contained "${path}" || continue
          sub="${top}/${path}"
-         ## Containment (see header): reject an escaping/equal path, skip an uninitialized
-         ## submodule whose 'git -C' would ASCEND to the parent. realpath resolves symlinks too.
-         sub_real="$( realpath --canonicalize-missing -- "${sub}" 2>/dev/null || true )"
-         [ -n "${sub_real}" ] || continue
-         [ "${sub_real}" = "${top_real}" ] && continue
-         case "${sub_real}/" in
-            "${top_real}"/* )
-               ;;
-            * )
-               continue
-               ;;
-         esac
-         { [ -d "${sub}/.git" ] || [ -f "${sub}/.git" ]; } || continue
-         git -C "${sub}" rev-parse --git-dir >/dev/null 2>&1 || continue
          git -C "${sub}" show-ref --verify --quiet "refs/heads/${AI_BRANCH}" 2>/dev/null || continue
          repos+=( "${sub}" )
       done
@@ -947,44 +952,68 @@ phase_mergecheck() {
 ## Review ranges (see the header).
 REVIEWED_REF="refs/dm-tidy/reviewed"
 
-## Print the first of the refs $2.. that exists in submodule path $1 ('.' = parent), as a sha.
-## The '.git' test keeps 'git -C' from ascending to the parent in an uninitialized submodule.
-review_tip() {
-   local path="$1" ref
-   shift
-   [ -n "${path}" ] && [ -e "${top}/${path}/.git" ] || return 0
-   for ref in "$@"; do
-      if git -C "${top}/${path}" rev-parse --verify --quiet "${ref}^{commit}"; then
-         return 0
-      fi
-   done
+## Print the sha of ref $2 in submodule path $1 ('.' = parent), or nothing.
+review_sha() {
+   git -C "${top}/$1" rev-parse --verify --quiet "$2^{commit}" || true
 }
 
+## Fill review_path_list: every contained submodule, then the parent.
+review_path_list=()
+read_review_paths() {
+   local path
+   review_path_list=()
+   read_submodule_paths || return 1
+   for path in "${submodule_path_list[@]}"; do
+      submodule_contained "${path}" || continue
+      review_path_list+=( "${path}" )
+   done
+   review_path_list+=( "." )
+}
+
+## Set the baseline once, on the first run in a checkout. The parent's ref is written last, so
+## it says that the baseline is complete. A repo that appears later gets no ref here: its
+## commits are unreviewed, and a baseline would hide them.
 ## Failing to create a ref stops the run here, before anything is mutated.
 review_ranges_begin() {
    local path sha
    [ "${dry_run}" = "false" ] || return 0
+   [ -z "$( review_sha "." "${REVIEWED_REF}" )" ] || return 0
    ## A malformed .gitmodules is reported by phase_remotes, which aborts the mutations.
-   read_submodule_paths || return 0
-   for path in "." "${submodule_path_list[@]}"; do
-      [ -z "$( review_tip "${path}" "${REVIEWED_REF}" )" ] || continue
-      sha="$( review_tip "${path}" "refs/heads/${AI_BRANCH}" HEAD )"
+   read_review_paths || return 0
+   for path in "${review_path_list[@]}"; do
+      [ -z "$( review_sha "${path}" "${REVIEWED_REF}" )" ] || continue
+      sha="$( review_sha "${path}" "refs/heads/${AI_BRANCH}" )"
+      [ -n "${sha}" ] || sha="$( review_sha "${path}" HEAD )"
       [ -n "${sha}" ] || continue
       git -C "${top}/${path}" update-ref "${REVIEWED_REF}" "${sha}"
    done
 }
 
-## The published 'ai' contains 'master'. A submodule without any 'ai' (upstream-only) is
-## moved by its gitlink, so its HEAD counts.
+## Compare BOTH 'ai' tips: a blocked repo is published ahead of its local 'ai', a failed push
+## leaves the local one ahead. A diverged repo gets one row per tip. 'ai' contains 'master'.
+## A submodule without any 'ai' (upstream-only) is moved by its gitlink, so its HEAD counts.
 review_ranges_list() {
-   local path old new
-   read_submodule_paths || return 1
-   for path in "." "${submodule_path_list[@]}"; do
-      old="$( review_tip "${path}" "${REVIEWED_REF}" )"
-      [ -n "${old}" ] || continue
-      new="$( review_tip "${path}" "refs/remotes/${FORK_REMOTE}/${AI_BRANCH}" "refs/heads/${AI_BRANCH}" HEAD )"
-      ! git -C "${top}/${path}" merge-base --is-ancestor "${new}" "${old}" || continue
-      printf '%s\n' "${path}"$'\t'"${old}"$'\t'"${new}"
+   local path old tip sha tips
+   read_review_paths || return 1
+   for path in "${review_path_list[@]}"; do
+      old="$( review_sha "${path}" "${REVIEWED_REF}" )"
+      tips=()
+      for tip in "refs/remotes/${FORK_REMOTE}/${AI_BRANCH}" "refs/heads/${AI_BRANCH}"; do
+         sha="$( review_sha "${path}" "${tip}" )"
+         [ -z "${sha}" ] || tips+=( "${sha}" )
+      done
+      if [ "${#tips[@]}" -eq 0 ]; then
+         sha="$( review_sha "${path}" HEAD )"
+         [ -n "${sha}" ] || continue
+         tips=( "${sha}" )
+      fi
+      ## '--independent' drops a tip that another one contains.
+      while read -r sha; do
+         if [ -n "${old}" ] && git -C "${top}/${path}" merge-base --is-ancestor "${sha}" "${old}"; then
+            continue
+         fi
+         printf '%s\n' "${path}"$'\t'"${old:-none}"$'\t'"${sha}"
+      done <<< "$( git -C "${top}/${path}" merge-base --independent "${tips[@]}" )"
    done
 }
 
@@ -999,7 +1028,7 @@ review_ranges_report() {
       record "7 review-ranges" "none"
       return 0
    fi
-   record "7 review-ranges" "$( wc --lines <<< "${ranges}" ) repo(s) with unreviewed commits: use the 'rereview' skill (list: ${0##*/} --review-ranges)"
+   record "7 review-ranges" "$( wc --lines <<< "${ranges}" ) range(s) of unreviewed commits: use the 'rereview' skill (list: ${0##*/} --review-ranges)"
 }
 
 if [ "${review_ranges_only}" = "true" ]; then

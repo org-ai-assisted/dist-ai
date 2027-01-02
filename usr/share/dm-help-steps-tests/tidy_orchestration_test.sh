@@ -304,7 +304,7 @@ fi
 gitq -C "${super}/sub" update-ref "${review_local}" "${review_new}"
 run_tidy --dir "${super}"
 if [ "${tidy_rc}" -eq 0 ] && [ "$(review_list)" = "${review_expect}" ] \
-   && grep --quiet -- '1 repo(s) with unreviewed commits' "${tidy_out}"; then
+   && grep --quiet -- '1 range(s) of unreviewed commits' "${tidy_out}"; then
    pass "a later run keeps and reports the unreviewed commits"
 else
    fail "a later run lost the unreviewed commits; rc=${tidy_rc} got:<<<$(review_list)>>>"
@@ -314,6 +314,24 @@ if [ -z "$(review_list)" ]; then
    pass "commits marked as reviewed are no longer listed"
 else
    fail "reviewed commits still listed; got:<<<$(review_list)>>>"
+fi
+
+## Absorbed locally, but the push failed: the published 'ai' is behind.
+gitq -C "${super}/sub" update-ref "${reviewed_ref}" "${review_old}"
+gitq -C "${super}/sub" update-ref "${review_tracking}" "${review_old}"
+if [ "$(review_list)" = "${review_expect}" ]; then
+   pass "commits that are only on the local 'ai' are listed"
+else
+   fail "local-only commits not listed; got:<<<$(review_list)>>>"
+fi
+
+## A submodule that appears after the first run has no ref: unreviewed, never a new baseline.
+gitq -C "${super}/sub" update-ref -d "${reviewed_ref}"
+run_tidy --dir "${super}"
+if [ "${tidy_rc}" -eq 0 ] && [ "$(review_list)" = "sub"$'\t'"none"$'\t'"${review_new}" ]; then
+   pass "a submodule without a reviewed ref is listed as unreviewed, also after a run"
+else
+   fail "new submodule counted as reviewed; rc=${tidy_rc} got:<<<$(review_list)>>>"
 fi
 
 ## An upstream-only submodule has no 'ai': its checked-out pin counts.
@@ -328,6 +346,23 @@ else
 fi
 ## Restore the pristine fixture for the later cases.
 gitq -C "${super}/sub" checkout --quiet -b ai "${review_old}"
+reviewed_drop
+
+## A '.gitmodules' path outside the checkout gets no ref.
+review_outside="${HOME}/review-outside"
+gitq init --quiet -- "${review_outside}"
+gitq -C "${review_outside}" commit --quiet --allow-empty -m "outside"
+cp -- "${super}/.gitmodules" "${workspace}/gitmodules.saved"
+gitq config --file "${super}/.gitmodules" submodule.outside.path ../review-outside
+run_tidy --dir "${super}"
+if [ -n "$(gitq -C "${super}" for-each-ref "${reviewed_ref}")" ] \
+   && [ -z "$(gitq -C "${review_outside}" for-each-ref "${reviewed_ref}")" ]; then
+   pass "no reviewed ref is written outside the checkout"
+else
+   fail "reviewed ref written outside the checkout; rc=${tidy_rc}"
+fi
+cp -- "${workspace}/gitmodules.saved" "${super}/.gitmodules"
+safe-rm --recursive --force -- "${review_outside}"
 reviewed_drop
 
 ## --- Case 1c-1f: tree-content (dm-check-unicode) classification -------------------
