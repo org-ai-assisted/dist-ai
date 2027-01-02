@@ -16,6 +16,7 @@ on:
     paths: &paths
       - 'usr/bin/image-mount'
       - 'usr/libexec/image-test/vbox-disk-lib.bsh'
+      - 'usr/libexec/image-test/qemu-image-self-contained'
       - 'usr/bin/dm-release-run-tests-root'
       - 'usr/share/dm-release-run-tests-root/**'
       - '.github/workflows/local-dm-release-run-root-tests.yml'
