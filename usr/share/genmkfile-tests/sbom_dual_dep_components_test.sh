@@ -118,6 +118,9 @@ check "one runtime component (no excluded scope, plain bom-ref)" \
 ## Exactly one is the build component: scope=excluded AND bom-ref carrying the '?build-dep=true' purl qualifier.
 check "one build component (scope=excluded, bom-ref '?build-dep=true')" \
    '([.components[]? | select(.name == "sbom-dual-dep" and .scope == "excluded" and ((."bom-ref" // "") | contains("build-dep=true")))] | length) == 1'
+## '${interp}:any' has no package name without its substitution.
+check "only the real dependencies are components" \
+   '([.components[]?.name] | unique) == ["bash", "debhelper-compat", "sbom-dual-dep"]'
 
 if [ "${fail}" -ne 0 ]; then
    printf '%s\n' "sbom_dual_dep_components_test.sh: FAIL -- dual runtime+build dep did not yield two distinct components" >&2
@@ -125,4 +128,4 @@ if [ "${fail}" -ne 0 ]; then
    jq -r '[.components[]? | select(.name == "sbom-dual-dep") | {name, scope, bomref: ."bom-ref"}]' "${sbom_file}" >&2 || true
    exit 1
 fi
-printf '%s\n' "sbom_dual_dep_components_test.sh: 3 pass, 0 fail"
+printf '%s\n' "sbom_dual_dep_components_test.sh: 4 pass, 0 fail"
