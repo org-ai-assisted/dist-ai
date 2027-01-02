@@ -1,0 +1,14 @@
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## actions/unpinned-tag: our own actions and reusable workflows are used at the ref 'ai' or 'master' on
+## purpose. They are ours, under the same administration as this repo, and one fix there reaches every
+## consumer without a pin bump in each. A third-party action without a commit hash is still reported.
+extensions:
+  - addsTo:
+      pack: codeql/actions-all
+      extensible: trustedActionsOwnerDataModel
+    data:
+      - ["org-ai-assisted"]

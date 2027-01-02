@@ -1,0 +1,13 @@
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Code scanning loads every pack under .github/codeql/extensions by itself.
+name: org-ai-assisted/trusted-action-owner
+version: 0.0.1
+library: true
+extensionTargets:
+  codeql/actions-all: '*'
+dataExtensions:
+  - trusted-action-owner.yml
