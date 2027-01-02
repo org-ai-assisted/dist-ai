@@ -21,7 +21,7 @@ export LC_ALL=C
 : "${SECURITY_MISC_REPO:?set it to a security-misc checkout}"
 
 if [ "${1:-}" != 'in-namespace' ]; then
-  unshare --mount --propagation private -- "${BASH_SOURCE[0]}" in-namespace
+  unshare --mount --propagation private -- bash -- "${BASH_SOURCE[0]}" in-namespace
   exit
 fi
 
@@ -43,9 +43,10 @@ printf '%s\n' 'root:x:0:0:root:/root:/bin/bash' "${account}:x:64990:64990::/:/bi
 mount --bind -- "${work}/passwd" /etc/passwd
 
 ## pam_exec does not use a shell, so the '#' in the file name must go.
+## Copied, because the checkout can be on a noexec mount.
 touch -- "${work}/pam-namespace-elevation"
 if [ -f "${script}" ]; then
-  mount --bind -- "${script}" "${work}/pam-namespace-elevation"
+  install --mode=0755 -- "${script}" "${work}/pam-namespace-elevation"
 fi
 {
   printf '%s\n' 'auth sufficient pam_permit.so' 'account sufficient pam_permit.so'
