@@ -54,6 +54,12 @@ ask "${test_password}" Return "${askpass[0]}" $'password for DOMAIN\\'
 check_eq "$(cat /run/test/stdout)" "${test_password}" 'prompt with a backslash: password on standard output'
 check 'prompt with a backslash: shown as is' not grep --quiet --fixed-strings -- 'g_strcompress' /run/test/stderr
 
+## yad would not start.
+ask "${test_password}" Return env LC_ALL=C "${askpass[0]}" $'Passwort f\xc3\xbcr user: '
+check_eq "$(cat /run/test/stdout)" "${test_password}" 'umlaut with LC_ALL=C: password on standard output'
+ask "${test_password}" Return env LC_ALL=C.UTF-8 "${askpass[0]}" $'Passwort f\xfcr user: '
+check_eq "$(cat /run/test/stdout)" "${test_password}" 'not UTF-8: password on standard output'
+
 ## The program writes to a file: PAM modules print to standard output too.
 program=( gsudo-wl sh -c 'id --user > /run/test/program-uid' )
 sudo_rule 'ALL'
