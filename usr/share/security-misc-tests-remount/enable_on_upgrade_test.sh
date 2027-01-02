@@ -61,13 +61,21 @@ debhelper_code() {
   fi
 }
 
-## Older version.
-printf '%s\n' "disable ${unit}" > "${preset_dir}/50-security-misc.preset"
-debhelper_code
-[ ! -L "${link}" ] || fail 'setup: the older version enabled the service.'
+older_version() {
+  safe-rm --recursive --force -- "${root}/etc" "${root}/run" "${root}/var"
+  mkdir --parents -- "${root}/etc" "${root}/run"
+  printf '%s\n' "disable ${unit}" > "${preset_dir}/50-security-misc.preset"
+  debhelper_code
+  [ ! -L "${link}" ] || fail 'setup: the older version enabled the service.'
+}
 
-cp -- "${SECURITY_MISC_REPO}"/usr/lib/systemd/system-preset/50-security-misc.preset* \
-  "${preset_dir}/50-security-misc.preset"
+new_preset() {
+  cp -- "${SECURITY_MISC_REPO}"/usr/lib/systemd/system-preset/50-security-misc.preset* \
+    "${preset_dir}/50-security-misc.preset"
+}
+
+older_version
+new_preset
 debhelper_code
 [ ! -L "${link}" ] || fail 'control: enabled without the function, so this test proves nothing.'
 
@@ -79,5 +87,33 @@ systemctl --root="${root}" disable "${unit}" 2>/dev/null
 remount_secure_apply_preset
 debhelper_code
 [ ! -L "${link}" ] || fail 'a later upgrade enabled the service that the administrator disabled.'
+
+older_version
+mkdir --parents -- "${root}/etc/systemd/system-preset"
+printf '%s\n' 'disable *' > "${root}/etc/systemd/system-preset/00-local.preset"
+systemctl --root="${root}" enable "${unit}" 2>/dev/null
+new_preset
+remount_secure_apply_preset
+debhelper_code
+[ -L "${link}" ] || fail 'the upgrade disabled the service that the administrator enabled.'
+
+older_version
+systemctl --root="${root}" enable "${unit}" 2>/dev/null
+systemctl --root="${root}" mask --runtime "${unit}" 2>/dev/null
+new_preset
+remount_secure_apply_preset
+debhelper_code
+systemctl --root="${root}" unmask --runtime "${unit}" 2>/dev/null
+[ -L "${link}" ] || fail 'the upgrade disabled an enabled service that was masked.'
+
+older_version
+systemctl --root="${root}" mask "${unit}" 2>/dev/null
+new_preset
+remount_secure_apply_preset
+debhelper_code
+systemctl --root="${root}" unmask "${unit}" 2>/dev/null
+remount_secure_apply_preset
+debhelper_code
+[ -L "${link}" ] || fail 'the upgrade after the unmask did not enable the service.'
 
 printf '%s\n' 'PASS: remount-secure.service is enabled once on upgrade'
