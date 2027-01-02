@@ -15,6 +15,8 @@ amd64 and arm64. Loads no module and changes nothing on this system.
 
 States:
   module    the kernel package contains the module
+  ignored   the same, but modprobe ignores its "install" line, because the
+            module has a soft dependency. It also needs "softdep NAME pre:".
   alias     the name is an alias of a module
   builtin   built into the kernel, so the "install" line has no effect
   none      the kernel package has nothing of that name
@@ -27,6 +29,7 @@ With --upstream, also:
 
 import argparse
 import concurrent.futures
+import contextlib
 import json
 import os
 import re
@@ -85,7 +88,7 @@ class Kernel:
 
     def __init__(self, arch, workdir):
         self.arch = arch
-        root = os.path.join(workdir, arch)
+        self.root = root = os.path.join(workdir, arch)
         self._download(root)
         base = os.path.join(root, "usr/lib/modules")
         self.version, = os.listdir(base)
@@ -125,8 +128,10 @@ class Kernel:
             apt += ["--option", option]
         run(apt + ["update"])
         meta = "linux-image-" + self.arch
+        ## apt translates "Depends:".
         depends = run(
-            ["apt-cache"] + apt[2:] + ["depends", "--important", meta])
+            ["apt-cache"] + apt[2:] + ["depends", "--important", meta],
+            env={**os.environ, "LC_ALL": "C"})
         package = re.search(r"Depends: (linux-image-\d\S+)", depends)
         if package is None:
             raise ValueError("no kernel package in the depends of " + meta)
@@ -177,23 +182,52 @@ class Kernel:
             return "builtin"
         return "none"
 
+    def install_ignored(self, name, config=None):
+        """
+        Whether modprobe would insert the module despite its "install" line.
+
+        Uses only the lines of this module, since a blocked dependency would hide
+        the fault. Without a config: whether an "install" line alone is ignored.
+        """
+        lines = ["install %s /bin/false\n" % name]
+        if config is not None:
+            with open(config, encoding="utf-8") as handle:
+                lines = [
+                    line for line in handle
+                    if line.startswith(("install ", "softdep "))
+                    and normalize(line.split()[1]) == name]
+        ## modprobe sorts by file name: the real name decides if "softdep" works.
+        path = os.path.join(self.root, os.path.basename(CONF_REL))
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.writelines(lines)
+        ## Prints the steps, loads nothing.
+        steps = run([
+            "/usr/sbin/modprobe", "--show-depends", "--dirname", self.root,
+            "--set-version", self.version, "--config", path, "--", name])
+        return "/%s.ko" % name in normalize(steps)
+
     def wifi_modules(self):
         """Names of all Wi-Fi modules."""
+        ## Staging drivers are elsewhere, but need cfg80211.
         return sorted(
             name for name, path in self.paths.items()
-            if path.startswith(WIFI_DIRS))
+            if path.startswith(WIFI_DIRS)
+            or (path.startswith("kernel/drivers/")
+                and "cfg80211" in self.depends[name]))
 
     def blocked_by(self, name, disabled):
         """The disabled names that keep this module from loading."""
         return sorted(({name} | self.depends[name]) & set(disabled))
 
 
+@contextlib.contextmanager
 def load_kernels():
     """The current Debian kernels of all architectures."""
     ## Hundreds of MB: /tmp can be a small RAM disk.
-    with tempfile.TemporaryDirectory(dir="/var/tmp") as workdir, \
-            concurrent.futures.ThreadPoolExecutor() as pool:
-        return list(pool.map(lambda arch: Kernel(arch, workdir), ARCHES))
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as workdir:
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            kernels = list(pool.map(lambda arch: Kernel(arch, workdir), ARCHES))
+        yield kernels
 
 
 def upstream_names():
@@ -243,16 +277,23 @@ def main():
         help="check these names instead of the ones in the config")
     args = parser.parse_args()
 
+    config = None
     names = [normalize(name) for name in args.name]
     if not names:
-        names = disabled_names(find_config(args.repo))
+        config = find_config(args.repo)
+        names = disabled_names(config)
     header = ["name"]
     columns = []
-    with concurrent.futures.ThreadPoolExecutor() as pool:
+    with concurrent.futures.ThreadPoolExecutor() as pool, \
+            load_kernels() as kernels:
         upstream = pool.submit(upstream_names) if args.upstream else None
-        for kernel in load_kernels():
+        for kernel in kernels:
             header.append("%s:%s" % (kernel.arch, kernel.version))
-            columns.append([kernel.state(name) for name in names])
+            states = [kernel.state(name) for name in names]
+            columns.append([
+                "ignored" if state == "module"
+                and kernel.install_ignored(name, config) else state
+                for name, state in zip(names, states)])
         if upstream is not None:
             version, known = upstream.result()
             header.append("linux:" + version)
