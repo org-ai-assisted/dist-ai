@@ -21,13 +21,14 @@ export LC_ALL=C
 
 [ -n "${TMP:-}" ] || TMP=/tmp
 
-## Resolve the gate RELATIVE to this test file (usr/share/<suite>/ -> usr/bin/),
-## so a developer editing the in-tree gate tests it and not the packaged copy.
+## The fixtures must reach neither the caller's repo nor its git settings.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+
+## The gate of the same tree as this test file (usr/share/<suite>/ -> usr/bin/),
+## in a checkout and when installed.
 gate_test_dir="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
 GATE="${gate_test_dir}/../../bin/dist-ai-style"
-if [ ! -x "${GATE}" ]; then
-  GATE='/usr/bin/dist-ai-style'
-fi
 if [ ! -x "${GATE}" ]; then
   printf '%s\n' "FATAL: no dist-ai-style to test" >&2
   exit 1
@@ -86,6 +87,8 @@ expect() {
 
 expect allowed 'German letters in a listed file' \
   "${listed_url}" "${listed_path}" "${german}"
+expect allowed 'another German file, in a folder with a space' \
+  "${listed_url}" 'episode 1/post.de.md' "${german}"
 expect allowed 'an https remote URL' \
   'https://github.com/org-ai-assisted/video-and-podcasts-scripts' "${listed_path}" "${german}"
 expect allowed 'an ssh:// remote URL' \
@@ -125,5 +128,5 @@ expect refused 'the same repo path on another host' \
 expect refused 'a repo with no remote' \
   '' "${listed_path}" "${german}"
 
-printf '%s\n' "" "language files: ${pass_count} pass, ${fail_count} fail"
+printf '%s\n' "" "language files: ${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]

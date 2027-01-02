@@ -32,7 +32,7 @@ LETTERS = {
 ## component, so '*/x' is exactly one directory deep.
 LANGUAGE_FILES = (
     ("github.com/org-ai-assisted/video-and-podcasts-scripts",
-     "*/script.de.md", "German"),
+     "*/*.de.md", "German"),
 )
 
 ## Any ASCII letter would do: the masked text is only scanned, never written.
@@ -76,7 +76,12 @@ def mask(text, abspath):
     """TEXT with the letters that the list allows in the file ABSPATH replaced by an
     ASCII placeholder, so a caller scans the result with its normal check. Text of
     an unlisted file comes back unchanged. Characters map one to one: line numbers
-    stay valid."""
+    stay valid.
+
+    The path and the remotes are read from the work tree, also for staged content. A
+    work tree swapped for a symlink after staging, or a contrived remote URL, is out
+    of scope (threat-model skill, Layer 1): the list guards against accidents, and it
+    can only ever let the letters above through."""
     directory = os.path.realpath(os.path.dirname(abspath))
     top = gitdiff.repo_toplevel(directory)
     if top is None:
