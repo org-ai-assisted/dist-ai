@@ -169,7 +169,8 @@ check "symlink attack leaves victim mode 0750"  "$(mode_of "${victim_dir}")" "75
 
 ## --- (2c) a trailing slash changes neither the mode nor the symlink check ---
 slash_authdir="${test_dir}/slash/authdir"
-( umask 0022; "${probe}" create "${slash_authdir}//" )
+slash_result="$( umask 0022; "${probe}" create "${slash_authdir}//" )"
+check "main() gets the path without slashes" "${slash_result}" "${slash_authdir}"
 check "authdir with trailing slashes at 0700" "$(mode_of "${slash_authdir}")" "700"
 slash_rc=0
 ( umask 0077; "${probe}" create "${attack_authdir}/" ) >/dev/null 2>&1 || slash_rc=$?

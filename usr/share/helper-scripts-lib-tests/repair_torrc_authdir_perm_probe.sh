@@ -36,6 +36,9 @@ if [ "${1:-}" = "create" ]; then
    set -o errtrace
    shopt -s inherit_errexit
    repair_torrc_create_authdir "${2}"
+   ## The path that main() passes to 'chown'.
+   # shellcheck disable=SC2154
+   printf '%s\n' "${authdir}"
    exit 0
 fi
 
