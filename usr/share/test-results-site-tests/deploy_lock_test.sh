@@ -80,7 +80,7 @@ run_instance(){
    TEST_RESULTS_DEPLOY_TARGET='stub' \
    TEST_RESULTS_REPO="${pages}" \
    TEST_RESULTS_REMOTE='/var/www/results' \
-      "${deploy}" >/dev/null 2>&1 || true
+      "${deploy}" >> "${work}/output" 2>&1 || true
 }
 
 ## Launch two concurrently; both pass validation and contend for the lock.
@@ -111,6 +111,15 @@ if [ "${max_open}" -eq 1 ]; then
 else
    fail "runs overlapped inside the pull (max concurrent = ${max_open}) -- lock missing/broken"
    sed 's/^/    | /' "${marker}" >&2
+fi
+
+## A silent wait looks like a hang: a stall watchdog killed a run that only waited its turn.
+waits="$(grep --count 'waiting for another test-results-deploy' "${work}/output" || true)"
+if [ "${waits}" -eq 1 ]; then
+   pass 'the waiting run says so'
+else
+   fail "expected 1 line about waiting, saw ${waits}"
+   sed 's/^/    | /' "${work}/output" >&2
 fi
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"

@@ -146,8 +146,17 @@ command -v "${site_deploy}" >/dev/null 2>&1 || die "site-deploy not found"
 ## fd closes only at process exit) -- the safe path is the default, nothing to recall.
 lock_file="${results_repo}/.git/test-results-deploy.lock"
 exec {lock_fd}>"${lock_file}" || die "could not open deploy lock: ${lock_file}"
-flock --timeout 3600 "${lock_fd}" \
-   || die "another test-results-deploy holds the results-repo lock (waited 3600s)"
+## Report the wait at once and every minute: silent, it looks like a hang, and a stall watchdog
+## kills it.
+lock_waited=0
+lock_timeout=0
+until flock --timeout "${lock_timeout}" "${lock_fd}"; do
+   lock_waited=$(( lock_waited + lock_timeout ))
+   [ "${lock_waited}" -lt 3600 ] \
+      || die "another test-results-deploy holds the results-repo lock (waited ${lock_waited}s)"
+   printf '%s\n' "${me}: waiting for another test-results-deploy to finish (${lock_waited}s)"
+   lock_timeout=60
+done
 
 ## An inherited value (git exports them to hooks and `rebase --exec`) would point the git calls
 ## below at another repository or index.
