@@ -65,8 +65,8 @@ run_dispatch() {
    local env_spec base bin tool real
 
    env_spec="$1"
-   base="${work_dir}/case"
-   safe-rm --recursive --force -- "${base}"
+   ## Two calls can run at the same time.
+   base="$(mktemp --directory -- "${work_dir}/case.XXXXXX")"
    bin="${base}/bin"
    mkdir --parents -- "${bin}"
 
@@ -159,22 +159,26 @@ check 'a missing lock file folder does not prevent locking' "exited with code '1
 check 'a lock on another display does not count' "exited with code '2'" \
    'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-b SWAYLOCK_RC=2'
 output="$(run_dispatch 'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2')"
-## The other call ends while this one still waits for swaylock.
 exec {held_fd}>&-
-( flock --exclusive 9; sleep 1 ) 9>"${work_dir}/lock-screen-wayland-a.lock" &
-sleep 0.3
+first_call() {
+   run_dispatch "XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=$1 SWAYLOCK_SECONDS=$2" >/dev/null &
+   sleep 1
+}
+first_call 2 2
 check 'two refused locks are both reported' "exited with code '2'" \
    'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2 SWAYLOCK_SECONDS=3'
 wait
-## The other call ends only after swaylock of this one.
-( flock --exclusive 9; sleep 2 ) 9>"${work_dir}/lock-screen-wayland-a.lock" &
-sleep 0.3
+first_call 2 3
 check 'a refused lock is reported if the other call is refused later' "exited with code '2'" \
    'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2'
 wait
+## Also shows that the result of the earlier call is forgotten.
+first_call 0 3
+output="${output}$(run_dispatch 'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2')"
+wait
 if [ -z "${output}" ]; then
    pass_count=$(( pass_count + 1 ))
-   printf '%s\n' 'PASS: an already locked screen is a quiet success'
+   printf '%s\n' 'PASS: an already locked screen is a quiet success, also if unlocked soon'
 else
    fail_count=$(( fail_count + 1 ))
    printf '%s\n' "FAIL: an already locked screen is a quiet success: ${output}"
