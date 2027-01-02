@@ -136,9 +136,12 @@ def test_apply_is_noop_when_already_exec(tmp_path):
         'findmnt() { printf "rw,relatime\\n"; }\n'
         'mount() { printf "MOUNT %s\\n" "$*" >> "${REC}"; }\n'
         f'tb_remount_exec_apply "{tmp_path}"\n'
+        f'tb_mount_options "{tmp_path}"\n'
     )
     proc = _run(body, env={"REC": str(rec)})
     assert proc.returncode == 0, proc.stderr
+    ## Without an answer, nothing would be remounted either.
+    assert proc.stdout == "rw,relatime\n"
     assert rec.read_text() == "", "must not remount an already-exec directory"
 
 
