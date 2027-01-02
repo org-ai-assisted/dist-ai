@@ -175,6 +175,9 @@ check "authdir with trailing slashes at 0700" "$(mode_of "${slash_authdir}")" "7
 slash_rc=0
 ( umask 0077; "${probe}" create "${attack_authdir}/" ) >/dev/null 2>&1 || slash_rc=$?
 check "symlink authdir with a trailing slash refused" "${slash_rc}" "1"
+slash_rc=0
+( umask 0077; "${probe}" create "${attack_authdir}/./" ) >/dev/null 2>&1 || slash_rc=$?
+check "symlink authdir with a trailing '/./' refused" "${slash_rc}" "1"
 
 ## --- (3) source-ability: no auto-run, no strict-mode leak, fn defined ---
 ## The sentinel is reached ONLY if sourcing neither leaked strict-mode (which

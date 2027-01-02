@@ -79,6 +79,7 @@ class TestMerger(unittest.TestCase):
         self.assertIn(skipped, shown.getvalue())
         with open(self.merged, encoding="utf-8") as handle:
             merged = yaml.safe_load(handle)
+        self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0]["commands"], {"GETINFO": ["version"]})
         self.assertIn("40_good.yml", merged[0]["name"])
         self.assertNotIn(skipped, merged[0]["name"])

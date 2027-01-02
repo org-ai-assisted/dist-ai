@@ -25,7 +25,7 @@ log() { printf '%s\\n' "LOG $1: $2"; }
 ## Prints the mount ID of the folder that is its standard input.
 awk() { printf '%s\\n' "TARGET $(readlink /proc/self/fd/0)" >&2; echo 42; }
 ## Anything but the mount ID could find a hidden mount.
-findmnt() { if [ "${*: -2}" = '--id 42' ]; then printf '%s\\n' "${OPTIONS}"
+findmnt() { if [[ "$*" = *--list*'--id 42' ]]; then printf '%s\\n' "${OPTIONS}"
 else printf '%s\\n' 'wrong query'; fi; return "${RC}"; }
 ## A session with its own mount namespace looks like a chroot to ischroot.
 ischroot() { return 0; }

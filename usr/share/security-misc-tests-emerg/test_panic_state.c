@@ -201,9 +201,12 @@ int main(void) {
     memset(device_state, 0, sizeof(device_state));
     event_ignoring_dropped_list = ignoring;
     CHECK(!run_combo(1, fds, one, 2, groups2), "G: no key is held at the start");
+    bitset_set(bm0, K_CTRL, true);
 
     process_input_events(0, part1, 2);
     CHECK(device_queries == 0, "G: no query before the SYN_REPORT");
+    CHECK(!bitset_get(bm0, K_RCTRL), "G: a press in the ignored part is ignored");
+    CHECK(!bitset_get(bm0, K_CTRL), "G: no key counts as held before the query");
     /* Pressed between SYN_DROPPED and SYN_REPORT. */
     bitset_set(device_state, K_CTRL, true);
     process_input_events(0, part2, 3);

@@ -149,12 +149,21 @@ def test_mount_options_asks_for_the_mount_of_the_folder(tmp_path):
     ## By ID, because 'findmnt --target' also finds mounts that are hidden.
     proc = _run('findmnt() { printf "%s\\n" "$*"; }\n'
                 f'tb_mount_options "{tmp_path}"\n')
-    with open("/proc/self/mountinfo", encoding="utf-8") as handle:
-        devices = {line.split()[0]: line.split()[2] for line in handle}
-    device = os.stat(tmp_path).st_dev
+    folder = os.open(tmp_path, os.O_PATH)
+    try:
+        with open(f"/proc/self/fdinfo/{folder}", encoding="utf-8") as handle:
+            fdinfo = dict(line.split(":", 1) for line in handle)
+    finally:
+        os.close(folder)
     assert proc.returncode == 0, proc.stderr
-    mount_id = proc.stdout.split("--id ")[1].strip()
-    assert devices[mount_id] == f"{os.major(device)}:{os.minor(device)}"
+    assert proc.stdout.split("--id ")[1].strip() == fdinfo["mnt_id"].strip()
+
+
+def test_mount_options_fails_for_an_unknown_mount(tmp_path):
+    ## The mount can be gone before the real findmnt looks for it.
+    proc = _run(f'awk() {{ echo 2147483647; }}\ntb_mount_options "{tmp_path}"\n')
+    assert proc.returncode != 0
+    assert proc.stdout == ""
 
 
 def test_mount_options_fails_for_a_missing_folder(tmp_path):

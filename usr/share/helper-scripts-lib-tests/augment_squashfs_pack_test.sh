@@ -153,7 +153,7 @@ RUN_RC=0
 RUN_OUT="$(PATH="${source_shim_dir}:${PATH}" \
    AUGMENT_SQUASHFS_PACK_MOUNTINFO="${test_dir}/mountinfo" /usr/bin/bash "${subject}" \
    --from-overlay '/mnt/disk 1\x' --output "${test_dir}/escaped.squashfs" 2>&1)" || RUN_RC=$?
-if [[ "${RUN_OUT}" == *"SOURCE=[${upper_dir}"* ]]; then
+if [[ "${RUN_OUT}" == *"SOURCE=[${upper_dir}]"* ]]; then
    ok "escaped mountinfo paths are decoded"
 else
    notok "escaped mountinfo paths: rc=${RUN_RC} out='${RUN_OUT}'"
