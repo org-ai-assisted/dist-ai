@@ -74,9 +74,12 @@ run_dispatch() {
    ## script sets earlier. Stubbing invented function names instead tested
    ## nothing.
    printf '%s\n' '#!/bin/bash' 'printf "%s\n" "LOCKED x11"' >"${bin}/xscreensaver-command"
-   printf '%s\n' '#!/bin/bash' 'printf "%s\n" "LOCKED wayland <b>"' 'sleep "${SWAYLOCK_SECONDS:-0}"' 'exit "${SWAYLOCK_RC:-0}"' >"${bin}/swaylock"
+   printf '%s\n' '#!/bin/bash' 'printf "%s\n" "LOCKED wayland <b>"' \
+      '[ -z "${SWAYLOCK_STARTED:-}" ] || touch -- "${SWAYLOCK_STARTED}"' \
+      '[ -z "${SWAYLOCK_WAIT_FOR:-}" ] || until [ -e "${SWAYLOCK_WAIT_FOR}" ]; do sleep 0.1; done' \
+      'sleep "${SWAYLOCK_SECONDS:-0}"' 'exit "${SWAYLOCK_RC:-0}"' >"${bin}/swaylock"
    chmod 0755 -- "${bin}/xscreensaver-command" "${bin}/swaylock"
-   for tool in id bash sh printf grep sed cat timeout env flock sleep sanitize-string; do
+   for tool in id bash sh printf grep sed cat timeout env flock sleep touch sanitize-string; do
       real="$(type -P "${tool}" || true)"
       if [ -n "${real}" ]; then
          ln --symbolic --force -- "$(realpath -- "${real}")" "${bin}/${tool}"
@@ -160,21 +163,32 @@ check 'a lock on another display does not count' "exited with code '2'" \
    'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-b SWAYLOCK_RC=2'
 output="$(run_dispatch 'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2')"
 exec {held_fd}>&-
+## Ends $2 seconds after swaylock of the second call has started, so the two
+## always overlap. swaylock only starts once the call has the lock.
 first_call() {
-   run_dispatch "XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=$1 SWAYLOCK_SECONDS=$2" >/dev/null &
-   sleep 1
+   safe-rm --force -- "${work_dir}/first" "${work_dir}/second"
+   run_dispatch "XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=$1 SWAYLOCK_SECONDS=$2 SWAYLOCK_STARTED=${work_dir}/first SWAYLOCK_WAIT_FOR=${work_dir}/second" >/dev/null &
+   for (( try = 0; try < 200; try++ )); do
+      if [ -e "${work_dir}/first" ]; then
+         return 0
+      fi
+      sleep 0.1
+   done
+   printf '%s\n' 'FAIL: swaylock of the first call did not start' >&2
+   exit 1
 }
-first_call 2 2
+second_call="XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2 SWAYLOCK_STARTED=${work_dir}/second"
+first_call 2 0
 check 'two refused locks are both reported' "exited with code '2'" \
-   'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2 SWAYLOCK_SECONDS=3'
+   "${second_call} SWAYLOCK_SECONDS=2"
 wait
-first_call 2 3
+first_call 2 1
 check 'a refused lock is reported if the other call is refused later' "exited with code '2'" \
-   'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2'
+   "${second_call}"
 wait
 ## Also shows that the result of the earlier call is forgotten.
-first_call 0 3
-output="${output}$(run_dispatch 'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2')"
+first_call 0 1
+output="${output}$(run_dispatch "${second_call}")"
 wait
 if [ -z "${output}" ]; then
    pass_count=$(( pass_count + 1 ))
