@@ -155,6 +155,9 @@ if [[ "$(run_dispatch 'XDG_SESSION_TYPE=wayland SWAYLOCK_RC=1')" = *'<b>'* ]]; t
 fi
 check 'a refused lock is reported if no other call runs' "exited with code '2'" \
    'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2'
+ln --symbolic -- /dev/full "${work_dir}/lock-screen-wayland-full.lock"
+check 'a refused lock is reported if the file system is full' "exited with code '2'" \
+   'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-full SWAYLOCK_RC=2'
 exec {held_fd}>"${work_dir}/lock-screen-wayland-a.lock"
 flock --nonblock "${held_fd}"
 check 'a missing lock file folder does not prevent locking' "exited with code '1'" \
