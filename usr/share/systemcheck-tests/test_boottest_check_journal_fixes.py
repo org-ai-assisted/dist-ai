@@ -730,8 +730,8 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
     def _reported(self, line: str, virt: str = 'none') -> bool:
         ## Same grep calls as log-checker.
         script = (
-            ## The configuration calls it, and a container may not have it.
-            f'systemd-detect-virt() {{ printf "%s\\n" {virt}; }}\n'
+            ## log-checker sets it before it reads the configuration.
+            f'systemcheck_virtualizer_detected={virt}\n'
             f'source {shlex.quote(self._conf("etc", "systemcheck.d", "30_default.conf"))}\n'
             'fixed=(); for i in "${journal_ignore_fixed_list[@]}"; do fixed+=( -e "$i" ); done\n'
             'pats=(); for i in "${journal_ignore_patterns_list[@]}"; do pats+=( -e "$i" ); done\n'

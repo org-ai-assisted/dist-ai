@@ -34,6 +34,8 @@ they do need bubblewrap. The prep_temp_dir TOCTOU cases:
 test_log_checker_temp_dir_isolated.py.
 """
 
+import os
+import shlex
 import unittest
 
 from systemcheck_testlib import LogCheckerHardeningBase
@@ -164,6 +166,34 @@ class TestLogCheckerSourceConfigNullglob(LogCheckerHardeningBase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn('SOURCE_CONFIG_OK', proc.stdout,
                       'an empty config dir must be a clean no-op')
+
+
+class TestLogCheckerVirtualizer(LogCheckerHardeningBase):
+    """main tells the shipped configuration which virtualizer is in use."""
+
+    def _report(self, virt: str, detect_rc: int = 0) -> str:
+        conf = os.path.normpath(os.path.join(
+            os.path.dirname(self._log_checker()), '..', '..', '..', 'etc',
+            'systemcheck.d', '30_default.conf'))
+        line = ('Jan 02 00:42:56 localhost kernel: WARNING: CPU: 1 PID: 433 at '
+                'kernel/rcu/tree_plugin.h:826 rcu_sched_clock_irq+0x7cb/0xb60')
+        body = (
+            f'source_config() {{ source {shlex.quote(conf)}; }}\n'
+            'leaprun() { case "$1" in\n'
+            f'  systemd-detect-virt) echo {virt}; return {detect_rc} ;;\n'
+            f'  read-journalctl-logs-this-boot) echo {shlex.quote(line)} ;;\n'
+            'esac; }\n'
+            'set -o errexit -o nounset\n'
+            'main check_service_logs this_boot\n')
+        proc = self._run(body, ['/var/cache'])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc.stdout
+
+    def test_vboxguest_warning_ignored_in_virtualbox_only(self) -> None:
+        self.assertNotIn('rcu_sched_clock_irq', self._report('oracle'))
+        self.assertIn('rcu_sched_clock_irq', self._report('kvm'))
+        ## systemd-detect-virt fails on bare metal.
+        self.assertIn('rcu_sched_clock_irq', self._report('none', detect_rc=1))
 
 
 if __name__ == '__main__':
