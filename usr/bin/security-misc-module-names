@@ -142,7 +142,7 @@ class Kernel:
     def _read(self, moddir):
         self.paths = {}
         self.depends = {}
-        self.aliases = {}
+        self.aliases: dict[str, str] = {}
         with open(os.path.join(moddir, "modules.dep"),
                   encoding="utf-8") as handle:
             for line in handle:
@@ -209,7 +209,8 @@ def upstream_names():
         with tarfile.open(fileobj=response, mode="r|xz") as tar:
             for member in tar:
                 base = os.path.basename(member.name)
-                if not member.isfile():
+                content = tar.extractfile(member) if member.isfile() else None
+                if content is None:
                     continue
                 if base in ("Makefile", "Kbuild"):
                     pattern = rb"([\w-]+)\.o\b"
@@ -219,8 +220,7 @@ def upstream_names():
                     continue
                 names |= {
                     normalize(found.decode("ascii")) for found in
-                    re.findall(pattern, tar.extractfile(member).read(),
-                               re.ASCII)}
+                    re.findall(pattern, content.read(), re.ASCII)}
     if len(names) < 1000:
         raise ValueError("incomplete source of Linux " + version)
     return version, names

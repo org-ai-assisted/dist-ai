@@ -14,8 +14,8 @@ Downloads the Debian kernel packages. A failed download is a failure.
 """
 
 import importlib.machinery
-import importlib.util
 import os
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -62,14 +62,17 @@ NO_MODULE = {
 
 
 def load_tool():
-    loader = importlib.machinery.SourceFileLoader("module_names", TOOL)
-    spec = importlib.util.spec_from_loader("module_names", loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    module = types.ModuleType("module_names")
+    importlib.machinery.SourceFileLoader(
+        module.__name__, TOOL).exec_module(module)
     return module
 
 
 class ModprobeNamesTest(unittest.TestCase):
+
+    tool: types.ModuleType
+    disabled: list
+    kernels: list
 
     @classmethod
     def setUpClass(cls):
