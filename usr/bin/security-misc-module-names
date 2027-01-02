@@ -80,14 +80,13 @@ def disabled_names(config):
         if line.startswith("install ")})
     if not names:
         raise ValueError("no active install line in " + config)
-    ## A comment that ends with a backslash silently swallows the next line.
+    ## Only the simple format is supported, instead of a copy of modprobe's parser.
+    ## A backslash at the end, even of a comment, silently swallows the next line.
     with open(config, encoding="utf-8") as handle:
-        written = {
-            normalize(line.split()[1]) for line in handle
-            if line.startswith("install ")}
-    if written != set(names):
-        raise ValueError("modprobe does not see these lines of %s: %s" % (
-            config, sorted(written ^ set(names))))
+        for line in handle:
+            if (line.endswith("\\\n")
+                    or not line.startswith(("install ", "softdep ", "#", "\n"))):
+                raise ValueError("unsupported line in %s: %r" % (config, line))
     return names
 
 
@@ -182,8 +181,11 @@ class Kernel:
         found = subprocess.run(
             ["/usr/sbin/modprobe", "--resolve-alias", "--dirname", self.root,
              "--set-version", self.version, "--config", "/dev/null", "--", name],
-            check=False, capture_output=True)
-        return "alias" if found.returncode == 0 else "none"
+            check=False, capture_output=True, text=True)
+        targets = {normalize(target) for target in found.stdout.split()}
+        if not targets:
+            return "none"
+        return "builtin" if targets <= self.builtin else "alias"
 
     def install_ignored(self, name, config=None):
         """
@@ -227,7 +229,7 @@ class Kernel:
 def load_kernels():
     """The current Debian kernels of all architectures."""
     ## Hundreds of MB: /tmp can be a small RAM disk.
-    ## nosec: TemporaryDirectory creates a private folder with a random name.
+    ## TemporaryDirectory creates a private folder with a random name.
     with tempfile.TemporaryDirectory(dir="/var/tmp") as workdir:  # nosec
         with concurrent.futures.ThreadPoolExecutor() as pool:
             kernels = list(pool.map(lambda arch: Kernel(arch, workdir), ARCHES))
@@ -236,7 +238,7 @@ def load_kernels():
 
 def upstream_names():
     """Version, object names and aliases of the latest released Linux."""
-    ## nosec: both URLs are https.
+    ## Both URLs are https.
     with urllib.request.urlopen(RELEASES_URL, timeout=60) as response:  # nosec
         releases = json.load(response)
     version = releases["latest_stable"]["version"]

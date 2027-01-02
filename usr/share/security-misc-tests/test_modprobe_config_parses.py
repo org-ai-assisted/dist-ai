@@ -37,7 +37,11 @@ class ModprobeConfigTest(unittest.TestCase):
         self.assertGreater(len(self.tool.disabled_names(config)), 100)
 
     def test_lost_line_is_rejected(self):
-        for lost in ("install two/bin/false\n", "## \\\ninstall two /bin/false\n"):
+        for lost in (
+                "install two/bin/false\n",
+                "## \\\ninstall two /bin/false\n",
+                "## \\\n install\ttwo /bin/false\n",
+                "## \\\nsoftdep one pre:\n"):
             with self.subTest(lost), \
                     tempfile.NamedTemporaryFile("w", suffix=".conf") as handle:
                 handle.write("install one /bin/false\n" + lost)
