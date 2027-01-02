@@ -508,7 +508,11 @@ submodule_contained() {
          return 1
          ;;
    esac
-   { [ -d "${sub}/.git" ] || [ -f "${sub}/.git" ]; } || return 1
+   if [ ! -e "${sub}/.git" ] && [ ! -L "${sub}/.git" ]; then
+      ## In a directory that cannot be entered, '.git' only looks absent.
+      [ ! -d "${sub}" ] || [ -x "${sub}" ] || return 2
+      return 1
+   fi
    ## An invalid '.git' makes git ascend; the prefix is empty only at the top of a worktree.
    prefix="$( git -C "${sub}" rev-parse --show-prefix 2>/dev/null )" || return 2
    [ -z "${prefix}" ] || return 2
@@ -956,11 +960,14 @@ phase_mergecheck() {
 REVIEWED_REF="refs/dm-tidy/reviewed"
 
 ## Print the sha of ref $2 in submodule path $1 ('.' = parent). Nothing if there is no such ref;
-## an error if there is one but its commit is unreadable.
+## an error if the ref or its commit is unreadable.
 review_sha() {
-   local sha
-   sha="$( git -C "${top}/$1" rev-parse --verify --quiet "$2" )" || return 0
-   git -C "${top}/$1" rev-parse --verify "${sha}^{commit}"
+   local rc=0
+   ## 2 = no such ref; any other failure is a broken ref, e.g. an empty file after a power loss.
+   git -C "${top}/$1" show-ref --exists "$2" 2>/dev/null || rc="$?"
+   [ "${rc}" -ne 2 ] || return 0
+   [ "${rc}" -eq 0 ] || return 1
+   git -C "${top}/$1" rev-parse --verify "$2^{commit}"
 }
 
 ## Fill review_path_list: every contained submodule, then the parent. A path with an unusable
@@ -996,6 +1003,7 @@ review_ranges_begin() {
    [ -z "${old}" ] || return 0
    ## A malformed .gitmodules is reported by phase_remotes, which aborts the mutations.
    read_review_paths || return 0
+   [ "${review_paths_skipped}" = "false" ] || die 1 "no complete list of reviewed commits possible, see above."
    for path in "${review_path_list[@]}"; do
       old="$( review_sha "${path}" "${REVIEWED_REF}" )" || die 1 "cannot read '${REVIEWED_REF}' in '${path}'."
       [ -z "${old}" ] || continue

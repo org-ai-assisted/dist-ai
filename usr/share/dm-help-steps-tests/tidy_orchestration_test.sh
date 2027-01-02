@@ -358,6 +358,20 @@ review_unreadable "commit between the reviewed one and the tip" "${review_side}"
 review_unreadable "published tip" "${review_new}" "${review_old}"
 review_unreadable "local tip" "${review_old}" "${review_new}"
 
+## An empty ref file, as after a power loss, is not a missing ref.
+gitq -C "${super}/sub" update-ref "${review_tracking}" "${review_old}"
+gitq -C "${super}/sub" update-ref "${review_local}" "${review_new}"
+review_ref_file="$(gitq -C "${super}/sub" rev-parse --absolute-git-dir)/${review_local}"
+cp -- "${review_ref_file}" "${workspace}/ref.saved"
+true > "${review_ref_file}"
+review_got="$(review_list)"
+cp -- "${workspace}/ref.saved" "${review_ref_file}"
+if [[ "${review_got}" == *"exit 1" ]]; then
+   pass "--review-ranges fails on an empty ref file"
+else
+   fail "empty ref file taken for a missing ref; got:<<<${review_got}>>>"
+fi
+
 ## The checked-out commit counts, also next to older 'ai' tips.
 gitq -C "${super}/sub" checkout --quiet --detach "${review_new}"
 gitq -C "${super}/sub" update-ref "${review_local}" "${review_old}"
@@ -399,6 +413,19 @@ if [[ "${review_got}" == *"exit 1" ]] && grep --quiet -- '^\.' <<< "${review_got
    pass "a submodule with an invalid '.git' is an error, not listed as the parent"
 else
    fail "invalid '.git' not reported, or listed as the parent; got:<<<${review_got}>>>"
+fi
+run_tidy --dir "${super}"
+if [ "${tidy_rc}" -eq 1 ] && [ -z "$(gitq -C "${super}" for-each-ref "${reviewed_ref}")" ]; then
+   pass "a first run with an unusable submodule stops without a baseline"
+else
+   fail "baseline written next to an unusable submodule; rc=${tidy_rc}"
+fi
+safe-rm --recursive --force -- "${super}/broken/.git"
+ln --symbolic -- /nonexistent "${super}/broken/.git"
+if [[ "$(review_list)" == *"exit 1" ]]; then
+   pass "--review-ranges fails on a dangling '.git' link"
+else
+   fail "dangling '.git' link taken for an uninitialized submodule; got:<<<$(review_list)>>>"
 fi
 safe-rm --recursive --force -- "${super}/broken"
 cp -- "${workspace}/gitmodules.saved" "${super}/.gitmodules"
