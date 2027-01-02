@@ -493,7 +493,8 @@ compute_ram_capped_jobs() {
 
 ## Is submodule path $1 an initialized repo strictly below 'top'? Rejects an escaping or equal
 ## path ('..', '.', a symlink), and an uninitialized submodule, whose 'git -C' would ASCEND to
-## the parent. realpath resolves symlinks too.
+## the parent. realpath resolves symlinks too. Returns 2 if the path is below 'top' but its
+## '.git' is unusable, else 1.
 submodule_contained() {
    local sub="${top}/$1" sub_real top_real prefix
    [ -n "$1" ] || return 1
@@ -509,8 +510,8 @@ submodule_contained() {
    esac
    { [ -d "${sub}/.git" ] || [ -f "${sub}/.git" ]; } || return 1
    ## An invalid '.git' makes git ascend; the prefix is empty only at the top of a worktree.
-   prefix="$( git -C "${sub}" rev-parse --show-prefix 2>/dev/null )" || return 1
-   [ -z "${prefix}" ]
+   prefix="$( git -C "${sub}" rev-parse --show-prefix 2>/dev/null )" || return 2
+   [ -z "${prefix}" ] || return 2
 }
 
 ## Phase 1.5: hoist the pipeline's network to the FRONT. The remaster, mirror and
@@ -954,20 +955,32 @@ phase_mergecheck() {
 ## Review ranges (see the header).
 REVIEWED_REF="refs/dm-tidy/reviewed"
 
-## Print the sha of ref $2 in submodule path $1 ('.' = parent), or nothing.
+## Print the sha of ref $2 in submodule path $1 ('.' = parent). Nothing if there is no such ref;
+## an error if there is one but its commit is unreadable.
 review_sha() {
-   git -C "${top}/$1" rev-parse --verify --quiet "$2^{commit}" || true
+   local sha
+   sha="$( git -C "${top}/$1" rev-parse --verify --quiet "$2" )" || return 0
+   git -C "${top}/$1" rev-parse --verify "${sha}^{commit}"
 }
 
-## Fill review_path_list: every contained submodule, then the parent.
+## Fill review_path_list: every contained submodule, then the parent. A path with an unusable
+## '.git' is left out and sets review_paths_skipped.
 review_path_list=()
+review_paths_skipped="false"
 read_review_paths() {
-   local path
+   local path rc
    review_path_list=()
+   review_paths_skipped="false"
    read_submodule_paths || return 1
    for path in "${submodule_path_list[@]}"; do
-      submodule_contained "${path}" || continue
-      review_path_list+=( "${path}" )
+      rc=0
+      submodule_contained "${path}" || rc="$?"
+      if [ "${rc}" -eq 0 ]; then
+         review_path_list+=( "${path}" )
+      elif [ "${rc}" -eq 2 ]; then
+         printf '%s\n' "${0##*/}: '${path}/.git' is unusable; the commits of '${path}' are not listed." >&2
+         review_paths_skipped="true"
+      fi
    done
    review_path_list+=( "." )
 }
@@ -977,51 +990,69 @@ read_review_paths() {
 ## commits are unreviewed, and a baseline would hide them.
 ## Failing to create a ref stops the run here, before anything is mutated.
 review_ranges_begin() {
-   local path sha
+   local path old sha
    [ "${dry_run}" = "false" ] || return 0
-   [ -z "$( review_sha "." "${REVIEWED_REF}" )" ] || return 0
+   old="$( review_sha "." "${REVIEWED_REF}" )" || die 1 "cannot read '${REVIEWED_REF}' in '${top}'."
+   [ -z "${old}" ] || return 0
    ## A malformed .gitmodules is reported by phase_remotes, which aborts the mutations.
    read_review_paths || return 0
    for path in "${review_path_list[@]}"; do
-      [ -z "$( review_sha "${path}" "${REVIEWED_REF}" )" ] || continue
-      sha="$( review_sha "${path}" "refs/heads/${AI_BRANCH}" )"
-      [ -n "${sha}" ] || sha="$( review_sha "${path}" HEAD )"
+      old="$( review_sha "${path}" "${REVIEWED_REF}" )" || die 1 "cannot read '${REVIEWED_REF}' in '${path}'."
+      [ -z "${old}" ] || continue
+      sha="$( review_sha "${path}" "refs/heads/${AI_BRANCH}" )" || die 1 "cannot read '${AI_BRANCH}' in '${path}'."
+      if [ -z "${sha}" ]; then
+         sha="$( review_sha "${path}" HEAD )" || die 1 "cannot read HEAD in '${path}'."
+      fi
       [ -n "${sha}" ] || continue
-      git -C "${top}/${path}" update-ref "${REVIEWED_REF}" "${sha}"
+      git -C "${top}/${path}" update-ref "${REVIEWED_REF}" "${sha}" \
+         || die 1 "cannot create '${REVIEWED_REF}' in '${path}'."
    done
 }
 
-## Compare BOTH 'ai' tips: a blocked repo is published ahead of its local 'ai', a failed push
-## leaves the local one ahead. A diverged repo gets one row per tip. 'ai' contains 'master'.
-## A submodule without a local 'ai' is moved by its gitlink, so its HEAD counts instead.
+## Print the unreviewed ranges of path $1. Every tip counts: a blocked repo is published ahead
+## of its local 'ai', a failed push leaves the local one ahead, and a gitlink moves only HEAD.
+## Diverged tips get one row each. 'ai' contains 'master'.
 ## Callers disable errexit, hence the explicit returns.
-review_ranges_list() {
-   local path old sha tips independent
-   read_review_paths || return 1
-   for path in "${review_path_list[@]}"; do
-      old="$( review_sha "${path}" "${REVIEWED_REF}" )"
-      tips=()
-      sha="$( review_sha "${path}" "refs/remotes/${FORK_REMOTE}/${AI_BRANCH}" )"
+review_ranges_repo() {
+   local path="$1" old ref sha rc tips=() independent
+   old="$( review_sha "${path}" "${REVIEWED_REF}" )" || return 1
+   for ref in "refs/remotes/${FORK_REMOTE}/${AI_BRANCH}" "refs/heads/${AI_BRANCH}" HEAD; do
+      sha="$( review_sha "${path}" "${ref}" )" || return 1
       [ -z "${sha}" ] || tips+=( "${sha}" )
-      sha="$( review_sha "${path}" "refs/heads/${AI_BRANCH}" )"
-      [ -n "${sha}" ] || sha="$( review_sha "${path}" HEAD )"
-      [ -z "${sha}" ] || tips+=( "${sha}" )
-      [ "${#tips[@]}" -gt 0 ] || continue
-      ## '--independent' drops a tip that another one contains.
-      independent="$( git -C "${top}/${path}" merge-base --independent "${tips[@]}" )" || return 1
-      while read -r sha; do
-         if [ -n "${old}" ] && git -C "${top}/${path}" merge-base --is-ancestor "${sha}" "${old}"; then
-            continue
-         fi
-         printf '%s\n' "${path}"$'\t'"${old:-none}"$'\t'"${sha}"
-      done <<< "${independent}"
    done
+   [ "${#tips[@]}" -gt 0 ] || return 0
+   ## '--independent' drops a tip that another one contains.
+   independent="$( git -C "${top}/${path}" merge-base --independent "${tips[@]}" )" || return 1
+   while read -r sha; do
+      if [ -n "${old}" ]; then
+         ## 0 = reviewed, 1 = not reviewed, else an unreadable commit.
+         rc=0
+         git -C "${top}/${path}" merge-base --is-ancestor "${sha}" "${old}" || rc="$?"
+         [ "${rc}" -ne 0 ] || continue
+         [ "${rc}" -eq 1 ] || return 1
+      fi
+      printf '%s\n' "${path}"$'\t'"${old:-none}"$'\t'"${sha}"
+   done <<< "${independent}"
+}
+
+## One unreadable repo does not hide the rows of the others, but the result is an error.
+review_ranges_list() {
+   local path rc=0
+   read_review_paths || return 1
+   [ "${review_paths_skipped}" = "false" ] || rc=1
+   for path in "${review_path_list[@]}"; do
+      if ! review_ranges_repo "${path}"; then
+         printf '%s\n' "${0##*/}: cannot read all commits of '${path}'." >&2
+         rc=1
+      fi
+   done
+   return "${rc}"
 }
 
 review_ranges_report() {
    local ranges
    if ! ranges="$( review_ranges_list )"; then
-      record "7 review-ranges" "ERROR (unreadable '.gitmodules' or commit, see above)"
+      record "7 review-ranges" "ERROR (list incomplete, see above)"
       any_error="true"
       return 0
    fi
@@ -1033,7 +1064,7 @@ review_ranges_report() {
 }
 
 if [ "${review_ranges_only}" = "true" ]; then
-   review_ranges_list || die 1 "the list is incomplete: unreadable '.gitmodules' or commit, see above."
+   review_ranges_list || die 1 "the list is incomplete, see above."
    exit 0
 fi
 

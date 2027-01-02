@@ -334,23 +334,38 @@ else
    fail "new submodule counted as reviewed; rc=${tidy_rc} got:<<<$(review_list)>>>"
 fi
 
-## Diverged tips whose common parent is unreadable: an error, never a row without a sha.
+## An unreadable commit is an error: never 'nothing to review', never a row without a sha.
 gitq -C "${super}/sub" update-ref "${reviewed_ref}" "${review_old}"
 review_side="$(gitq -C "${super}/sub" commit-tree "HEAD^{tree}" -p "${review_new}" -m "side")"
 review_other="$(gitq -C "${super}/sub" commit-tree "HEAD^{tree}" -p "${review_new}" -m "other")"
-gitq -C "${super}/sub" update-ref "${review_tracking}" "${review_side}"
-gitq -C "${super}/sub" update-ref "${review_local}" "${review_other}"
 review_object="$(gitq -C "${super}/sub" rev-parse --absolute-git-dir)/objects/${review_new:0:2}/${review_new:2}"
-mv -- "${review_object}" "${workspace}/object.saved"
-review_got="$(review_list)"
-mv -- "${workspace}/object.saved" "${review_object}"
-if [[ "${review_got}" == *"exit 1" ]] && ! grep --quiet -- '^sub' <<< "${review_got}"; then
-   pass "an unreadable commit makes --review-ranges fail"
+## $1 description, $2 published 'ai', $3 local 'ai'; the commit review_new is unreadable.
+review_unreadable() {
+   local got
+   gitq -C "${super}/sub" update-ref "${review_tracking}" "$2"
+   gitq -C "${super}/sub" update-ref "${review_local}" "$3"
+   mv -- "${review_object}" "${workspace}/object.saved"
+   got="$(review_list)"
+   mv -- "${workspace}/object.saved" "${review_object}"
+   if [[ "${got}" == *"exit 1" ]] && ! grep --quiet -- '^sub' <<< "${got}"; then
+      pass "--review-ranges fails on an unreadable $1"
+   else
+      fail "unreadable $1 not reported; got:<<<${got}>>>"
+   fi
+}
+review_unreadable "common parent of diverged tips" "${review_side}" "${review_other}"
+review_unreadable "commit between the reviewed one and the tip" "${review_side}" "${review_side}"
+review_unreadable "published tip" "${review_new}" "${review_old}"
+review_unreadable "local tip" "${review_old}" "${review_new}"
+
+## The checked-out commit counts, also next to older 'ai' tips.
+gitq -C "${super}/sub" checkout --quiet --detach "${review_new}"
+gitq -C "${super}/sub" update-ref "${review_local}" "${review_old}"
+if [ "$(review_list)" = "${review_expect}" ]; then
+   pass "a detached HEAD ahead of the local 'ai' is listed"
 else
-   fail "unreadable commit not reported; got:<<<${review_got}>>>"
+   fail "detached HEAD next to a local 'ai' not listed; got:<<<$(review_list)>>>"
 fi
-gitq -C "${super}/sub" update-ref "${review_local}" "${review_new}"
-gitq -C "${super}/sub" update-ref "${review_tracking}" "${review_old}"
 
 ## Without a local 'ai' the checked-out commit counts, also next to an older published 'ai'.
 gitq -C "${super}/sub" checkout --quiet --detach "${review_new}"
@@ -379,10 +394,11 @@ cp -- "${super}/.gitmodules" "${workspace}/gitmodules.saved"
 gitq config --file "${super}/.gitmodules" submodule.broken.path broken
 mkdir --parents -- "${super}/broken/.git"
 review_got="$(review_list)"
-if grep --quiet -- '^\.' <<< "${review_got}" && ! grep --quiet -- '^broken' <<< "${review_got}"; then
-   pass "a submodule with an invalid '.git' is not listed as the parent"
+if [[ "${review_got}" == *"exit 1" ]] && grep --quiet -- '^\.' <<< "${review_got}" \
+   && ! grep --quiet -- '^broken' <<< "${review_got}"; then
+   pass "a submodule with an invalid '.git' is an error, not listed as the parent"
 else
-   fail "invalid '.git' listed as the parent; got:<<<${review_got}>>>"
+   fail "invalid '.git' not reported, or listed as the parent; got:<<<${review_got}>>>"
 fi
 safe-rm --recursive --force -- "${super}/broken"
 cp -- "${workspace}/gitmodules.saved" "${super}/.gitmodules"
