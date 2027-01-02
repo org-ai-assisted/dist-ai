@@ -116,9 +116,9 @@ def wait_for_locked(proc, timeout=10):
             return True
 
 
-def wait_for_waiter(path, timeout=10):
-    """True as soon as the kernel lists a process that waits for the lock on PATH."""
-    waiter = re.compile(r'-> FLOCK .*:%d 0 EOF$' % os.stat(path).st_ino, re.MULTILINE)
+def wait_for_waiter(pid, timeout=10):
+    """True as soon as the kernel lists process PID as waiting for a lock."""
+    waiter = re.compile(r'-> FLOCK +ADVISORY +WRITE +%d ' % pid)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with open('/proc/locks', encoding='ascii') as handle:
@@ -231,9 +231,8 @@ def wrap_mode_tests(lockfile_sh, check):
     locked = wait_for_locked(holder)
     contender = bg(['env', 'LOCK_WAIT=true', lockfile_sh, 'wW', '--', 'bash', '-c',
                     'echo "RAN W=${LOCK_WAIT:-unset}"'])
-    waiting = wait_for_waiter(os.path.join(
-        os.environ.get('XDG_RUNTIME_DIR') or '/run/user/%d' % os.getuid(),
-        'flocker-temp-folder', 'wW'))
+    ## lockfile.sh only uses exec: the waiting flock has the PID of the contender.
+    waiting = wait_for_waiter(contender.pid)
     holder.communicate('\n', timeout=15)
     out = contender.communicate(timeout=15)[0].strip()
     check('wrap: LOCK_WAIT runs after the holder',
