@@ -194,6 +194,11 @@ int main(void) {
       { .type = EV_KEY, .code = K_RCTRL, .value = 1 },
       { .type = EV_SYN, .code = SYN_REPORT },
     };
+    static const struct input_event twice[] = {
+      { .type = EV_SYN, .code = SYN_DROPPED },
+      { .type = EV_SYN, .code = SYN_REPORT },
+      { .type = EV_SYN, .code = SYN_DROPPED },
+    };
     int fds[1] = { 3 };
     bool ignoring[1] = { false };
     uint64_t *one[1] = { bm0 };
@@ -217,6 +222,14 @@ int main(void) {
 
     process_input_events(0, later, 2);
     CHECK(bitset_get(bm0, K_RCTRL), "G: later events apply again");
+
+    /* Two overflows in one read. The second one is older than the query, too. */
+    process_input_events(0, twice, 3);
+    CHECK(device_queries == 2, "G: one query for two overflows in one read");
+    CHECK(bitset_get(bm0, K_CTRL),
+      "G: an overflow older than the query does not clear its result");
+    process_input_events(0, later, 2);
+    CHECK(bitset_get(bm0, K_RCTRL), "G: events after two overflows apply");
   }
 
   if (failures == 0) {
