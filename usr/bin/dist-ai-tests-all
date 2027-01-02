@@ -1037,9 +1037,15 @@ wire() {
          ## check_noexec_do_test sources the REAL torbrowser from the checkout
          ## (TB_STARTER_REPO) and the helper-scripts libraries it loads at
          ## source time (HELPER_SCRIPTS_REPO; the test derives HELPER_SCRIPTS_PATH).
+         ## torbrowser also runs the bare helper-scripts tools sanitize-string and
+         ## get-kernel-param: PATH, and PYTHONPATH for the Python ones.
          wire_env=( "TB_STARTER_REPO=$( pkg_dir tb-starter )" )
          if [ -n "${hs}" ]; then
-            wire_env+=( "HELPER_SCRIPTS_REPO=${hs}" )
+            wire_env+=(
+               "HELPER_SCRIPTS_REPO=${hs}"
+               "PATH=${hs}/usr/bin:${PATH}"
+               "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+            )
          fi
          ;;
       tb-updater)
