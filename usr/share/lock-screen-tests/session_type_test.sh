@@ -166,6 +166,12 @@ sleep 0.3
 check 'two refused locks are both reported' "exited with code '2'" \
    'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2 SWAYLOCK_SECONDS=3'
 wait
+## The other call ends only after swaylock of this one.
+( flock --exclusive 9; sleep 2 ) 9>"${work_dir}/lock-screen-wayland-a.lock" &
+sleep 0.3
+check 'a refused lock is reported if the other call is refused later' "exited with code '2'" \
+   'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2'
+wait
 if [ -z "${output}" ]; then
    pass_count=$(( pass_count + 1 ))
    printf '%s\n' 'PASS: an already locked screen is a quiet success'

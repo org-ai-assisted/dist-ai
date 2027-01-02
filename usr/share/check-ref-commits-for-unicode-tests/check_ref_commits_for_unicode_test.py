@@ -258,6 +258,8 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
         with tempfile.TemporaryDirectory() as tmp:
             for name, path, data, attributes in (
                     ('null_byte', 'x.sh', ('\0' + RLO).encode(), None),
+                    ## Git only looks for it in the first 8000 bytes.
+                    ('late_null_byte', 'x.sh', b'a' * 8001 + b'\0\n', None),
                     ('attribute', 'x.sh', RLO.encode(), '*.sh -diff\n'),
                     ('file_name', 'x' + RLO + '.sh', b'clean\n', None)):
                 repo = new_repo(tmp, name)

@@ -167,6 +167,14 @@ fi
 check "symlink authdir refused (non-zero exit)" "${attack_verdict}"          "refused"
 check "symlink attack leaves victim mode 0750"  "$(mode_of "${victim_dir}")" "750"
 
+## --- (2c) a trailing slash changes neither the mode nor the symlink check ---
+slash_authdir="${test_dir}/slash/authdir"
+( umask 0022; "${probe}" create "${slash_authdir}//" )
+check "authdir with trailing slashes at 0700" "$(mode_of "${slash_authdir}")" "700"
+slash_rc=0
+( umask 0077; "${probe}" create "${attack_authdir}/" ) >/dev/null 2>&1 || slash_rc=$?
+check "symlink authdir with a trailing slash refused" "${slash_rc}" "1"
+
 ## --- (3) source-ability: no auto-run, no strict-mode leak, fn defined ---
 ## The sentinel is reached ONLY if sourcing neither leaked strict-mode (which
 ## would abort the probe at its 'false') nor auto-ran a main that 'exit's. An
