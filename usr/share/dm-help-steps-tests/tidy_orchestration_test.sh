@@ -268,7 +268,8 @@ reviewed_drop() {
    gitq -C "${super}" update-ref -d "${reviewed_ref}"
    gitq -C "${super}/sub" update-ref -d "${reviewed_ref}"
 }
-review_list() { "${tool}" --dir "${super}" --review-ranges 2>&1 || true; }
+## A failure adds its exit status to the output, so it never equals an expected list.
+review_list() { "${tool}" --dir "${super}" --review-ranges 2>&1 || printf '%s\n' "exit $?"; }
 {
    printf '%s\n' '#!/bin/bash'
    printf '%s\n' "git -C '${super}/sub' rev-parse --verify '${reviewed_ref}' > '${workspace}/reviewed_before'"
