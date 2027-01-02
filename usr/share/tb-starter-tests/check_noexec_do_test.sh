@@ -14,10 +14,10 @@
 ## REGRESSION this guards: detecting an INHERITED noexec on a path that may not
 ## exist yet. check_noexec_do must report noexec when ~/.tb sits under a noexec
 ## mount (e.g. a noexec /home) even though ~/.tb is not its own mount line and
-## often does not exist when the check runs. It uses 'findmnt --target' to resolve
-## the COVERING mount and matches the OPTIONS token-wise -- but findmnt needs an
-## EXISTING path (it exits non-zero on a missing one, see the findmnt stub), so
-## the function must first resolve the nearest existing ANCESTOR. It also FAILS
+## often does not exist when the check runs. It asks for the options of the mount
+## that is visible at the folder and matches them token-wise -- but it has to open
+## the folder for that, so it must first resolve the nearest existing ANCESTOR. It
+## also FAILS
 ## SAFE: any uncertainty (findmnt failure, empty / non-absolute folder) returns 1
 ## (noexec -> remount), never 0, which would launch TB on a noexec home. This
 ## pins the ancestor-resolution, the fail-safe direction, and the polarity.
@@ -168,12 +168,9 @@ check_case() {
   fi
 }
 
-## The ~/.tb test paths below do NOT exist, so the stub findmnt exits non-zero on
-## them directly; check_noexec_do must walk up to an existing ancestor (ending at
-## '/'), where the stub returns the scenario OPTIONS. This is THE canary: the
-## pre-fix code called findmnt on the missing ~/.tb, got a non-zero exit, and
-## fail-OPENED (returned 0) -- so the noexec cases return 1 here only once the
-## ancestor walk is in place.
+## The ~/.tb test paths below do NOT exist, so they cannot be opened;
+## check_noexec_do must walk up to an existing ancestor (ending at '/'), where the
+## stub returns the scenario OPTIONS.
 
 ## Inherited noexec: ~/.tb (nonexistent) sits under a noexec covering mount; the
 ## ancestor walk resolves it and noexec is detected -> return 1.
@@ -189,12 +186,6 @@ check_case "own noexec mount" \
 check_case "executable (no noexec in options)" \
   "/test-home/.tb" "rw,nosuid,nodev,relatime" "0" "0"
 
-## Only the visible mount counts, not one that it hides.
-export FINDMNT_STUB_HIDDEN_OPTIONS='rw,nosuid,nodev,noexec,relatime'
-check_case "executable mount hides a noexec mount" \
-  "/test-home/.tb" "rw,nosuid,nodev,relatime" "0" "0"
-unset FINDMNT_STUB_HIDDEN_OPTIONS
-
 ## 'noexec' must be matched as an OPTIONS token, never as a substring of the
 ## PATH (the original bug grepped the path). A path literally containing
 ## 'noexec' with exec options must still be executable -> return 0.
@@ -206,8 +197,8 @@ check_case "noexec in path, not in options" \
 check_case "findmnt failure -> fail-safe noexec" \
   "/test-home/.tb" "" "1" "1"
 
-## An empty tb_home_folder is a caller bug: real findmnt --target '' silently
-## judges '/', so guard it and fail safe -> return 1 (the stub is not reached).
+## An empty tb_home_folder is a caller bug -> fail safe -> return 1 (the stub is
+## not reached).
 check_case "empty tb_home_folder -> fail-safe noexec" \
   "" "rw,nosuid,nodev,relatime" "0" "1"
 
@@ -218,21 +209,25 @@ check_case "non-absolute tb_home_folder -> fail-safe noexec" \
 
 ## The query must target tb_home_folder's OWN covering mount, not a hardcoded
 ## path. Use a REAL existing ancestor (a nonexistent leaf under it) and record
-## the --target the stub resolved on: a subject that hardcoded '/' would record
-## '/', not this directory. The option-only cases above cannot catch that -- the
-## stub returns the same options for any existing target.
+## the folder whose mount ID is read, which is the standard input of 'awk': a
+## subject that hardcoded '/' would record '/', not this directory. The
+## option-only cases above cannot catch that.
 real_ancestor="${test_dir}/realhome"
 mkdir --parents -- "${real_ancestor}"
-target_log="${test_dir}/findmnt-targets"
+target_log="${test_dir}/opened-folder"
 true > "${target_log}"
-export FINDMNT_STUB_TARGET_FILE="${target_log}"
+# shellcheck disable=SC2317,SC2329  # called by the sourced check_noexec_do.
+awk() {
+  readlink /proc/self/fd/0 >> "${target_log}"
+  command awk "$@"
+}
 # shellcheck disable=SC2034  # read by the sourced check_noexec_do.
 tb_home_folder="${real_ancestor}/.tb"
 export FINDMNT_STUB_OPTIONS="rw,noexec"
 export FINDMNT_STUB_RC="0"
 target_rc="$(run_check_noexec_do)"
 recorded_target="$(cat -- "${target_log}")"
-unset FINDMNT_STUB_TARGET_FILE
+unset -f awk
 if [ "${target_rc}" = "1" ] && [ "${recorded_target}" = "${real_ancestor}" ]; then
   pass=$((pass + 1))
   printf '%s\n' "PASS: queries tb_home_folder ancestor (${real_ancestor})"

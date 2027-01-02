@@ -21,6 +21,27 @@
  * fast forward guard.
  */
 
+#include <linux/input.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/ioctl.h>
+
+/* What the fake device reports as held when the subject queries it. */
+static uint64_t device_state[16];
+static int device_queries = 0;
+
+static int fake_ioctl(int fd, unsigned long request, ...) {
+  va_list arguments;
+  (void)fd;
+  va_start(arguments, request);
+  memcpy(va_arg(arguments, void *), device_state, _IOC_SIZE(request));
+  va_end(arguments);
+  device_queries++;
+  return 0;
+}
+#define ioctl fake_ioctl
+
 #define EMERG_SHUTDOWN_NO_MAIN
 /* The subject under test, by its clean #include name (a build-dir symlink maps
  * the '#security-misc-shared' install suffix). */
@@ -154,6 +175,45 @@ int main(void) {
     bitset_set(bm0, 194, true);
     CHECK(bitset_get(bm0, 194) && !bitset_get(bm0, 193) && !bitset_get(bm0, 195),
       "F: high key code sets, reads back, and does not bleed to neighbors");
+  }
+
+  /* Test G (SYN_DROPPED): the kernel documents to query the device only after the
+   * SYN_REPORT that ends the damaged part, and that state is newer than all key
+   * events read before the query. */
+  {
+    static const struct input_event part1[] = {
+      { .type = EV_SYN, .code = SYN_DROPPED },
+      { .type = EV_KEY, .code = K_RCTRL, .value = 1 },
+    };
+    static const struct input_event part2[] = {
+      { .type = EV_SYN, .code = SYN_REPORT },
+      { .type = EV_KEY, .code = K_RCTRL, .value = 1 },
+      { .type = EV_SYN, .code = SYN_REPORT },
+    };
+    static const struct input_event later[] = {
+      { .type = EV_KEY, .code = K_RCTRL, .value = 1 },
+      { .type = EV_SYN, .code = SYN_REPORT },
+    };
+    int fds[1] = { 3 };
+    bool ignoring[1] = { false };
+    uint64_t *one[1] = { bm0 };
+    clear_bitmap(bm0);
+    memset(device_state, 0, sizeof(device_state));
+    event_ignoring_dropped_list = ignoring;
+    CHECK(!run_combo(1, fds, one, 2, groups2), "G: no key is held at the start");
+
+    process_input_events(0, part1, 2);
+    CHECK(device_queries == 0, "G: no query before the SYN_REPORT");
+    /* Pressed between SYN_DROPPED and SYN_REPORT. */
+    bitset_set(device_state, K_CTRL, true);
+    process_input_events(0, part2, 3);
+    CHECK(device_queries == 1, "G: one query after the SYN_REPORT");
+    CHECK(bitset_get(bm0, K_CTRL), "G: a key pressed in the ignored part counts");
+    CHECK(!bitset_get(bm0, K_RCTRL),
+      "G: a press older than the query does not override its result");
+
+    process_input_events(0, later, 2);
+    CHECK(bitset_get(bm0, K_RCTRL), "G: later events apply again");
   }
 
   if (failures == 0) {

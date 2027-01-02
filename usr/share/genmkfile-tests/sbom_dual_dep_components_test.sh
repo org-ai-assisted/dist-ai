@@ -72,7 +72,7 @@ Standards-Version: 4.7.2
 
 Package: sbomdualdemo
 Architecture: all
-Depends: bash, sbom-dual-dep:any, ${misc:Depends}
+Depends: bash, sbom-dual-dep:any, ${interp}:any, ${misc:Depends}
 Description: genmkfile SBOM dual runtime+build dependency fixture
  Throwaway package exercising 'genmkfile sbom' with one dep in both lists.
 EOF

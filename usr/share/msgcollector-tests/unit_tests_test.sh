@@ -428,6 +428,21 @@ test_msgcollector_reject_bad_progressbaridx() {
   fi
 }
 
+## msgdispatcher cannot tell where such an index starts, so the bar would never show.
+test_msgcollector_reject_underscore_in_progressbaridx() {
+  local result output
+  result=0
+  output="$("${msgcollector_libexec}/msgcollector" \
+    --identifier "test" \
+    --progressx "50" \
+    --progressbaridx "job_" 2>&1)" || result=$?
+  if [ "${result}" = "4" ] && [[ "${output}" = *"must not contain '_'"* ]]; then
+    pass "msgcollector rejects '_' in --progressbaridx"
+  else
+    fail "msgcollector accepts '_' in --progressbaridx (rc=${result}): ${output}"
+  fi
+}
+
 ## --------------------------------------------------------------------------
 printf '%s\n' ""
 printf '%s\n' "$0: === msgprogress validation tests ==="
@@ -694,6 +709,7 @@ test_safe_filename_reject_leading_dash
 test_msgcollector_reject_bad_identifier
 test_msgcollector_reject_empty_identifier
 test_msgcollector_reject_bad_progressbaridx
+test_msgcollector_reject_underscore_in_progressbaridx
 
 test_msgprogress_reject_non_numeric_progress
 test_msgprogress_reject_bad_identifier

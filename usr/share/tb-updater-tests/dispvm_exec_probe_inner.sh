@@ -12,7 +12,8 @@
 ## $3: folder with the helper-scripts libraries.
 ## $4: remount-secure level, 2 or 3.
 ## $5: 'unreadable' lets 'findmnt' fail for the home folder, 'cache-exec'
-##     leaves /var/cache exec, 'stacked' hides a noexec mount below /home.
+##     leaves /var/cache exec, 'stacked' hides a noexec mount below /home,
+##     'moved' hides an exec mount below a noexec /home.
 
 set -o errexit
 set -o nounset
@@ -49,7 +50,8 @@ chmod 0755 -- /mnt/bin/qubesdb-read /mnt/bin/in-chroot-check /mnt/browser
 if [ "${variant}" = unreadable ]; then
   cat > /mnt/bin/findmnt << 'EOF'
 #!/bin/bash
-[ "${*: -1}" = /home/root ] && exit 1
+home_mount_id="$(awk '/^mnt_id:/ { print $2 }' /proc/self/fdinfo/0 < /home/root)"
+[ "${*: -1}" = "${home_mount_id}" ] && exit 1
 exec /usr/bin/findmnt "$@"
 EOF
   chmod 0755 -- /mnt/bin/findmnt
@@ -80,6 +82,16 @@ fi
 for folder in "${noexec_folders[@]}"; do
   mount --options remount,bind,nosuid,nodev,noexec -- "${folder}"
 done
+if [ "${variant}" = moved ]; then
+  ## The visible noexec mount is older than the exec one that it hides, so
+  ## 'findmnt' lists the hidden one last. A shared mount cannot be moved.
+  mount --make-rprivate /
+  mkdir -- /mnt/older
+  mount --bind /home /mnt/older
+  mount --bind /rw/home /home
+  mount --options remount,bind,nosuid,nodev,exec -- /home
+  mount --move /mnt/older /home
+fi
 
 try_start() {
   local output

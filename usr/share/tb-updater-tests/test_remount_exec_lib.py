@@ -27,10 +27,15 @@ mountpoint) are stubbed as shell functions that record their arguments.
 
 import os
 import subprocess
+import sys
 
 import pytest
 
-import tb_updater_testlib as T
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import tb_updater_testlib as T  # noqa: E402
 
 try:
     LIB = T.remount_exec_lib()
@@ -93,7 +98,7 @@ def test_apply_remounts_when_noexec(tmp_path):
         'findmnt() { printf "rw,noexec,relatime\\n"; }\n'
         "mountpoint() { return 1; }\n"  # not its own mount -> self-bind first
         'mount() { printf "MOUNT %s\\n" "$*" >> "${REC}"; }\n'
-        f'tb_remount_exec_apply "{tmp_path}/dir"\n'
+        f'tb_remount_exec_apply "{tmp_path}"\n'
     )
     proc = _run(body, env={"REC": str(rec)})
     assert proc.returncode == 0, proc.stderr
@@ -115,7 +120,7 @@ def test_apply_skips_selfbind_when_already_a_mount(tmp_path):
         'findmnt() { printf "rw,noexec,relatime\\n"; }\n'
         "mountpoint() { return 0; }\n"  # already its own mount
         'mount() { printf "MOUNT %s\\n" "$*" >> "${REC}"; }\n'
-        f'tb_remount_exec_apply "{tmp_path}/dir"\n'
+        f'tb_remount_exec_apply "{tmp_path}"\n'
     )
     proc = _run(body, env={"REC": str(rec)})
     assert proc.returncode == 0, proc.stderr
@@ -130,26 +135,29 @@ def test_apply_is_noop_when_already_exec(tmp_path):
     body = (
         'findmnt() { printf "rw,relatime\\n"; }\n'
         'mount() { printf "MOUNT %s\\n" "$*" >> "${REC}"; }\n'
-        f'tb_remount_exec_apply "{tmp_path}/dir"\n'
+        f'tb_remount_exec_apply "{tmp_path}"\n'
     )
     proc = _run(body, env={"REC": str(rec)})
     assert proc.returncode == 0, proc.stderr
     assert rec.read_text() == "", "must not remount an already-exec directory"
 
 
-def test_apply_ignores_a_hidden_mount(tmp_path):
-    ## Real findmnt lists a mount that another mount hides, unless given --uniq.
-    rec = tmp_path / "rec"
-    rec.write_text("")
-    body = (
-        'findmnt() { case " $* " in *" --uniq "*) ;; '
-        '*) printf "rw,noexec,relatime\\n" ;; esac; printf "rw,relatime\\n"; }\n'
-        'mount() { printf "MOUNT %s\\n" "$*" >> "${REC}"; }\n'
-        f'tb_remount_exec_apply "{tmp_path}/dir"\n'
-    )
-    proc = _run(body, env={"REC": str(rec)})
+def test_mount_options_asks_for_the_mount_of_the_folder(tmp_path):
+    ## By ID, because 'findmnt --target' also finds mounts that are hidden.
+    proc = _run('findmnt() { printf "%s\\n" "$*"; }\n'
+                f'tb_mount_options "{tmp_path}"\n')
+    with open("/proc/self/mountinfo", encoding="utf-8") as handle:
+        devices = {line.split()[0]: line.split()[2] for line in handle}
+    device = os.stat(tmp_path).st_dev
     assert proc.returncode == 0, proc.stderr
-    assert rec.read_text() == "", "the visible mount is already exec"
+    mount_id = proc.stdout.split("--id ")[1].strip()
+    assert devices[mount_id] == f"{os.major(device)}:{os.minor(device)}"
+
+
+def test_mount_options_fails_for_a_missing_folder(tmp_path):
+    proc = _run(f'findmnt() {{ echo rw; }}\ntb_mount_options "{tmp_path}/no"\n')
+    assert proc.returncode == 1
+    assert proc.stdout == ""
 
 
 def test_apply_is_noop_when_findmnt_fails(tmp_path):
@@ -158,7 +166,7 @@ def test_apply_is_noop_when_findmnt_fails(tmp_path):
     body = (
         "findmnt() { return 1; }\n"
         'mount() { printf "MOUNT %s\\n" "$*" >> "${REC}"; }\n'
-        f'tb_remount_exec_apply "{tmp_path}/dir"\n'
+        f'tb_remount_exec_apply "{tmp_path}"\n'
     )
     proc = _run(body, env={"REC": str(rec)})
     assert proc.returncode == 0, proc.stderr

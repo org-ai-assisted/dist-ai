@@ -103,6 +103,14 @@ class TestMerger(unittest.TestCase):
                 self._write(self.profiles + "/40_broken.yml", text)
                 self._check_good_profile_merged("40_broken.yml")
 
+    def test_not_a_list_of_filters(self) -> None:
+        """Valid YAML, for example with the leading '- ' forgotten."""
+        for text in ("hosts:\n  - '*'\n", "true\n", "disabled\n", "- disabled\n"):
+            with self.subTest(text=text):
+                self._write(self.merged, STALE)
+                self._write(self.profiles + "/40_shape.yml", text)
+                self._check_good_profile_merged("40_shape.yml")
+
     def test_other_error_fails_and_keeps_the_merged_file(self) -> None:
         """Only a missing file is skipped. A failure destroys nothing."""
         os.mkdir(self.profiles + "/40_folder.yml")

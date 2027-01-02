@@ -78,6 +78,7 @@ def test_level_2_starts() -> None:
 def test_hidden_mount_does_not_matter() -> None:
     """Only the visible mount of the home folder decides."""
     assert probe(2, "stacked")["browser_after"] == "started"
+    assert probe(3, "moved")["browser_after"] == "refused"
 
 
 def test_unreadable_home_options_block() -> None:
