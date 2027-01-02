@@ -727,7 +727,15 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
     def _conf(self, *parts: str) -> str:
         return os.path.normpath(os.path.join(self.dir, '..', '..', '..', *parts))
 
+    def _search_expression(self) -> str:
+        search = re.search(r'(?m)^\s*journal_search_pattern_list="(.*)"$',
+                           read(os.path.join(self.dir, 'log-checker')))
+        assert search is not None, 'journal search expression not found'
+        return search.group(1)
+
     def _reported(self, line: str, virt: str = 'none') -> bool:
+        ## log-checker never reports any other line, so a test with one proves nothing.
+        self.assertRegex(line, re.compile(self._search_expression(), re.IGNORECASE))
         ## Same grep calls as log-checker.
         script = (
             ## log-checker sets it before it reads the configuration.
@@ -749,10 +757,8 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
         ## journal search would make systemcheck fail its own journal check.
         names = re.findall(r'(?m)^\[action:([^]]+)\]$', read(self._conf(
             'usr', 'lib', 'privleap', 'conf.d', 'systemcheck.conf')))
-        search = re.search(r'(?m)^\s*journal_search_pattern_list="(.*)"$',
-                           read(os.path.join(self.dir, 'log-checker')))
-        assert search is not None, 'journal search expression not found'
-        matching = [n for n in names if re.search(search.group(1), n, re.IGNORECASE)]
+        search = self._search_expression()
+        matching = [n for n in names if re.search(search, n, re.IGNORECASE)]
         self.assertTrue(matching, 'no action name matches; test is vacuous')
         ## Every INFO message in privleapd that names the action.
         messages = (
@@ -803,7 +809,7 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
             self.assertTrue(self._reported(prefix + 'other.service: ' + message),
                             message)
         for message in ("Failed with result 'core-dump'.",
-                        'Main process exited, code=dumped, status=11/SEGV',
+                        'Main process exited, code=killed, status=9/KILL',
                         "Failed with result 'oom-kill'."):
             self.assertTrue(self._reported(prefix + unit + message), message)
 
