@@ -727,11 +727,11 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
     def _conf(self, *parts: str) -> str:
         return os.path.normpath(os.path.join(self.dir, '..', '..', '..', *parts))
 
-    def _reported(self, line: str) -> bool:
+    def _reported(self, line: str, virt: str = 'none') -> bool:
         ## Same grep calls as log-checker.
         script = (
             ## The configuration calls it, and a container may not have it.
-            'systemd-detect-virt() { printf "%s\\n" none; }\n'
+            f'systemd-detect-virt() {{ printf "%s\\n" {virt}; }}\n'
             f'source {shlex.quote(self._conf("etc", "systemcheck.d", "30_default.conf"))}\n'
             'fixed=(); for i in "${journal_ignore_fixed_list[@]}"; do fixed+=( -e "$i" ); done\n'
             'pats=(); for i in "${journal_ignore_patterns_list[@]}"; do pats+=( -e "$i" ); done\n'
@@ -799,17 +799,20 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
                 'WARNING: CPU: 1 PID: 433 at kernel/rcu/tree_plugin.h:826 '
                 'rcu_sched_clock_irq+0x7cb/0xb60',
                 'WARNING: CPU: 1 PID: 3131 at kernel/rcu/tree_exp.h:772 '
-                'rcu_exp_handler+0x34/0xd0',
-                ' ? do_user_addr_fault+0x367/0x650'):
-            self.assertFalse(self._reported(prefix + line), line)
+                'rcu_exp_handler+0x34/0xd0'):
+            self.assertFalse(self._reported(prefix + line, virt='oracle'), line)
+            ## Without VirtualBox, it has another cause.
+            for virt in ('none', 'kvm', 'xen'):
+                self.assertTrue(self._reported(prefix + line, virt=virt), line)
         ## Any other kernel warning or fault is still reported.
         for line in (
+                ' ? do_user_addr_fault+0x367/0x650',
                 'WARNING: CPU: 1 PID: 433 at kernel/rcu/tree.c:2777 '
                 'rcu_core+0x10/0x20',
                 'WARNING: CPU: 1 PID: 433 at mm/slub.c:100 kfree+0x10/0x20',
                 'BUG: unable to handle page fault for address: fffffffffffffff8',
                 'rcu: INFO: rcu_preempt self-detected stall on CPU'):
-            self.assertTrue(self._reported(prefix + line), line)
+            self.assertTrue(self._reported(prefix + line, virt='oracle'), line)
 
 
 class TestKernelModuleRejectedCount(SystemcheckTestBase):
