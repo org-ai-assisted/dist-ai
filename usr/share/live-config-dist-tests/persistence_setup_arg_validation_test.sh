@@ -122,6 +122,12 @@ run_validate
 check "h87: explicit valid --luks-uuid overrides the default" \
    "$( [ "${rc}" -eq 0 ] && [[ "${out}" == *'RESOLVED_UUID=12345678-1234-1234-1234-1234567890ab'* ]] && printf '%s' true || printf '%s' false )"
 
+## cryptsetup stores the UUID in lowercase, so the boot configuration must get that form.
+reset_globals; passphrase_file="${good_passfile}"; luks_uuid='12345678-ABCD-1234-1234-1234567890AB'
+run_validate
+check "an uppercase --luks-uuid is normalized to lowercase" \
+   "$( [ "${rc}" -eq 0 ] && [[ "${out}" == *'RESOLVED_UUID=12345678-abcd-1234-1234-1234567890ab'* ]] && printf '%s' true || printf '%s' false )"
+
 ## A malformed explicit uuid is still rejected.
 reset_globals; passphrase_file="${good_passfile}"; luks_uuid='not-a-uuid'
 run_validate
@@ -167,6 +173,19 @@ reset_globals; keyfile="${tiny}"
 run_validate
 check "undersized keyfile is rejected" \
    "$( [ "${rc}" -ne 0 ] && [[ "${out}" == *'too small'* ]] && printf '%s' true || printf '%s' false )"
+
+## The size of the key material counts, not the length of a link to it.
+empty="${work}/empty-keyfile-with-a-long-name"; true > "${empty}"
+ln --symbolic -- "${empty}" "${work}/link-to-empty"
+reset_globals; keyfile="${work}/link-to-empty"
+run_validate
+check "a link to an empty keyfile is rejected" \
+   "$( [ "${rc}" -ne 0 ] && [[ "${out}" == *'too small'* ]] && printf '%s' true || printf '%s' false )"
+ln --symbolic -- 'keyfile' "${work}/link-to-good"
+reset_globals; keyfile="${work}/link-to-good"
+run_validate
+check "a link to a valid keyfile passes" \
+   "$( [ "${rc}" -eq 0 ] && printf '%s' true || printf '%s' false )"
 
 reset_globals; do_encrypt='false'; keyfile="${good_keyfile}"
 run_validate

@@ -431,5 +431,14 @@ else
    fail "release-tag check failed from a package cwd -> unqualified rev-parse (the --repo regression)"
 fi
 
+## --- commit_filter must not switch on xtrace for the rest of the run ----------
+for message in 'windows' 'merge branch x' 'a regular commit message'; do
+   if ( eval "${filter_text}"; commit_filter "${message}" || true; [[ "$-" != *x* ]] ) 2>/dev/null; then
+      pass "commit_filter leaves xtrace off: ${message}"
+   else
+      fail "commit_filter switched on xtrace: ${message}"
+   fi
+done
+
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
 [ "${test_failures}" -eq 0 ]

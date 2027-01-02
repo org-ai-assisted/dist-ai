@@ -22,7 +22,11 @@ import tb_updater_testlib as T  # noqa: E402
 
 SETUP = """
 log() { printf '%s\\n' "LOG $1: $2"; }
-findmnt() { printf '%s\\n' "TARGET ${*: -1}" >&2; printf '%s\\n' "${OPTIONS}"; return "${RC}"; }
+HIDDEN=''
+findmnt() { printf '%s\\n' "TARGET ${*: -1}" >&2
+## Real findmnt lists a mount that another mount hides, unless given --uniq.
+case " $* " in *" --uniq "*) ;; *) [ -z "${HIDDEN}" ] || printf '%s\\n' "${HIDDEN}" ;; esac
+printf '%s\\n' "${OPTIONS}"; return "${RC}"; }
 ## A session with its own mount namespace looks like a chroot to ischroot.
 ischroot() { return 0; }
 tb_title='Tor Browser'
@@ -34,11 +38,11 @@ STRICT = "set -o errexit -o nounset -o pipefail; shopt -s inherit_errexit"
 
 
 def info(options: str, findmnt_rc: int = 0, booted: bool = True,
-         account: str = "alice"):
+         account: str = "alice", hidden: str = ""):
     """Run the real tb_home_exec_info against the given mount options."""
     result = T.drive_sourced_function(
         T.update_torbrowser_script(), "tb_home_exec_info",
-        setup=SETUP + f"OPTIONS='{options}' RC={findmnt_rc} "
+        setup=SETUP + f"OPTIONS='{options}' HIDDEN='{hidden}' RC={findmnt_rc} "
         f"SYSTEMD_BOOTED_MARKER={'/' if booted else '/nonexistent'} "
         f"who_ami={account}\n" + STRICT)
     assert result.returncode == 0, result.stderr
@@ -72,6 +76,11 @@ def test_exec_says_enabled() -> None:
     out = info("rw,nosuid,nodev,relatime").stdout
     assert out.startswith("LOG notice: Home folder exec: enabled")
     assert "https://www.kicksecure.com/wiki/Noexec" in out
+
+
+def test_hidden_mount_is_ignored() -> None:
+    """Only the visible mount counts, not one that it hides."""
+    assert "disabled" not in info("rw,relatime", hidden="rw,noexec,relatime").stdout
 
 
 def test_unreadable_mount_is_unknown() -> None:

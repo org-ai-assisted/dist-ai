@@ -189,6 +189,12 @@ check_case "own noexec mount" \
 check_case "executable (no noexec in options)" \
   "/test-home/.tb" "rw,nosuid,nodev,relatime" "0" "0"
 
+## Only the visible mount counts, not one that it hides.
+export FINDMNT_STUB_HIDDEN_OPTIONS='rw,nosuid,nodev,noexec,relatime'
+check_case "executable mount hides a noexec mount" \
+  "/test-home/.tb" "rw,nosuid,nodev,relatime" "0" "0"
+unset FINDMNT_STUB_HIDDEN_OPTIONS
+
 ## 'noexec' must be matched as an OPTIONS token, never as a substring of the
 ## PATH (the original bug grepped the path). A path literally containing
 ## 'noexec' with exec options must still be executable -> return 0.

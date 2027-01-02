@@ -292,6 +292,19 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
             dir_name="evil\rKLOAK_INJECTED=from-environ",
         )
 
+    def test_environ_systemd_syntax_rejected(self):
+        ## systemd reads a trailing backslash as a line continuation, drops other
+        ## backslashes and quotes, and strips outer whitespace.
+        for dir_name in ("evil\\", "ev\\il", "evil ", "evil\t", 'ev"il', "ev'il"):
+            with self.subTest(dir_name=dir_name):
+                try:
+                    self._assert_malicious_environ_yields_no_file(
+                        dir_name=dir_name
+                    )
+                finally:
+                    shutil.rmtree(os.path.join(self.base, "proc"))
+                    os.unlink(os.path.join(self.fallback_dir, "wayland-0"))
+
     def test_socket_name_newline_not_injected(self):
         self._assert_malicious_socket_yields_no_file(
             socket_name="wayland-0\nKLOAK_INJECTED=from-wayland-socket",

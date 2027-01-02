@@ -137,6 +137,21 @@ def test_apply_is_noop_when_already_exec(tmp_path):
     assert rec.read_text() == "", "must not remount an already-exec directory"
 
 
+def test_apply_ignores_a_hidden_mount(tmp_path):
+    ## Real findmnt lists a mount that another mount hides, unless given --uniq.
+    rec = tmp_path / "rec"
+    rec.write_text("")
+    body = (
+        'findmnt() { case " $* " in *" --uniq "*) ;; '
+        '*) printf "rw,noexec,relatime\\n" ;; esac; printf "rw,relatime\\n"; }\n'
+        'mount() { printf "MOUNT %s\\n" "$*" >> "${REC}"; }\n'
+        f'tb_remount_exec_apply "{tmp_path}/dir"\n'
+    )
+    proc = _run(body, env={"REC": str(rec)})
+    assert proc.returncode == 0, proc.stderr
+    assert rec.read_text() == "", "the visible mount is already exec"
+
+
 def test_apply_is_noop_when_findmnt_fails(tmp_path):
     rec = tmp_path / "rec"
     rec.write_text("")

@@ -5,7 +5,8 @@
 
 ## AI-Assisted
 
-## parse_opt.sh: only the first '=' separates an option from its value.
+## parse_opt.sh: only the first '=' separates an option from its value. A lone '-' is a
+## value (stdin), but something that looks like an option is not.
 ##
 ## No root, no network.
 
@@ -47,6 +48,17 @@ for argument in '--url=http://example.com/?a=1&b=2' '-u=http://example.com/?a=1&
   check_eq "name of '${argument%%=*}'" "${opt}" "$(printf '%s' "${argument%%=*}" | tr --delete '-')"
   check_eq "value of '${argument%%=*}'" "${arg}" 'http://example.com/?a=1&b=2'
 done
+
+## Prints the value that get_arg accepts, or 'refused'.
+# shellcheck disable=SC2154  # 'arg' is set by the sourced library
+accepted_value() {
+  ( begin_optparse "$1" "$2"; get_arg; printf '%s' "${arg}" ) 2>/dev/null || printf '%s' 'refused'
+}
+check_eq "lone '-' as separate value" "$(accepted_value '--file' '-')" '-'
+check_eq "lone '-' after '='" "$(accepted_value '--file=-' '')" '-'
+check_eq 'an option is not a value' "$(accepted_value '--file' '--other')" 'refused'
+check_eq 'a short option is not a value' "$(accepted_value '--file' '-o')" 'refused'
+check_eq 'a missing value is refused' "$(accepted_value '--file' '')" 'refused'
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail"
 [ "${fail_count}" -eq 0 ]

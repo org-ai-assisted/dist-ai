@@ -13,6 +13,8 @@
 ## existing target it prints the scenario's controlled mount OPTIONS
 ## (FINDMNT_STUB_OPTIONS) with exit 0. FINDMNT_STUB_RC, when non-zero, overrides:
 ## it models a findmnt that fails even on an existing path.
+## FINDMNT_STUB_HIDDEN_OPTIONS are the options of a mount hidden by another mount at the
+## same folder: real findmnt lists it first, unless called with --uniq.
 
 set -o errexit
 set -o nounset
@@ -23,7 +25,11 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 target=""
+uniq='false'
 while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--uniq" ]; then
+    uniq='true'
+  fi
   if [ "$1" = "--target" ]; then
     shift
     target="${1:-}"
@@ -48,4 +54,7 @@ if [ -n "${FINDMNT_STUB_TARGET_FILE:-}" ]; then
   printf '%s\n' "${target}" >> "${FINDMNT_STUB_TARGET_FILE}"
 fi
 
+if [ -n "${FINDMNT_STUB_HIDDEN_OPTIONS:-}" ] && [ "${uniq}" = 'false' ]; then
+  printf '%s\n' "${FINDMNT_STUB_HIDDEN_OPTIONS}"
+fi
 printf '%s\n' "${FINDMNT_STUB_OPTIONS:-}"
