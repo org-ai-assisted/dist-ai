@@ -76,30 +76,8 @@ fail() {
 }
 
 ## The 'msgcollector_dispatch_' run-dir name carries a literal '_' ON PURPOSE: msgdispatcher_handler
-## parses the identifier out of the spool FILE NAME and must strip the run dir BEFORE cutting at the
-## first '_' (strip-then-cut). The buggy order (cut-then-strip: '${name%%_*}' then '##*/') truncates
-## at the FIRST '_' in the whole path -- here the one in 'msgcollector_dispatch_' -> a WRONG
-## identifier ('msgcollector', not 'pbdispatch'), so the daemon never matches the sentinel and the
-## dispatch assertions below FAIL. That is the regression guard for the parse order.
-##
-## HERMETIC ROOTING: the guard only fires when that first '_' is the test-owned one. An ambient-tmp
-## ANCESTOR containing a '_' (e.g. TMPDIR=/x/pbdispatch_oops) would supply the first '_' instead and
-## could COINCIDENTALLY reproduce 'pbdispatch', silently disabling the guard against the very bug it
-## guards. So root the run dir at a '_'-free base: mktemp's default dir is '_'-free in a normal env;
-## if it is not, re-root under a '_'-free base dir. Try several ('/dev/shm' can be absent or mode 000
-## under PrivateDevices / a --dev bwrap / a minimal chroot -- so do NOT hard-depend on it) and fail
-## loud if none is usable, rather than aborting unconditionally where one specific dir is missing.
+## parses the identifier out of the spool FILE NAME only, so a '_' in the path must not matter.
 run_base="$(mktemp --directory)"
-case "${run_base}" in
-   *_*)
-      safe-rm --recursive --force -- "${run_base}"
-      run_base=""
-      for _base in /tmp /dev/shm /var/tmp; do  ## style-ok: R-170 -- intentional '_'-free literal bases; ${TMP} is exactly what may carry a '_'
-         run_base="$( mktemp --directory --tmpdir="${_base}" 2>/dev/null )" && break
-      done
-      [ -n "${run_base}" ] || { printf '%s\n' "FATAL: no writable underscore-free temp base found" >&2; exit 1; }
-      ;;
-esac
 XDG_RUNTIME_DIR="$(mktemp --directory -- "${run_base}/msgcollector_dispatch_XXXXXX")"
 export XDG_RUNTIME_DIR
 stub_dir="$(mktemp --directory)"
@@ -162,7 +140,8 @@ run_dir="${msgcollector_run_dir}"
 } > "${stub_dir}/yad"
 chmod u+rwx -- "${stub_dir}/yad"
 
-identifier="pbdispatch"
+## An identifier may contain and start with a '_'.
+identifier="_pb_dispatch"
 good_idx="pbgoodidx"
 bad_idx='bad!idx'
 good_title="Good Dispatch Title"

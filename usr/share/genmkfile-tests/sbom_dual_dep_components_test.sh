@@ -61,17 +61,18 @@ mkdir --parents -- "${workdir}/tree/debian"
 ## The sentinel 'sbom-dual-dep' is declared in BOTH Depends and Build-Depends. make_sbom reads
 ## Depends -> DEPS and Build-Depends* -> BUILD_DEPS independently (no cross-list dedup), so the
 ## name reaches the emitter in both lists. No REUSE.toml -> the license path stays off.
+## ':any' and ':native' qualify the dependency. They are not part of the package name.
 cat > "${workdir}/tree/debian/control" <<'EOF'
 Source: sbomdualdemo
 Section: net
 Priority: optional
 Maintainer: Test <test@example.com>
-Build-Depends: debhelper-compat (= 13), sbom-dual-dep
+Build-Depends: debhelper-compat (= 13), sbom-dual-dep:native
 Standards-Version: 4.7.2
 
 Package: sbomdualdemo
 Architecture: all
-Depends: bash, sbom-dual-dep, ${misc:Depends}
+Depends: bash, sbom-dual-dep:any, ${misc:Depends}
 Description: genmkfile SBOM dual runtime+build dependency fixture
  Throwaway package exercising 'genmkfile sbom' with one dep in both lists.
 EOF
