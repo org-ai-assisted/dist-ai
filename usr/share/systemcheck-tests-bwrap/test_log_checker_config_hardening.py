@@ -171,6 +171,10 @@ class TestLogCheckerSourceConfigNullglob(LogCheckerHardeningBase):
 class TestLogCheckerVirtualizer(LogCheckerHardeningBase):
     """main tells the shipped configuration which virtualizer is in use."""
 
+    SRSO = ('Jan 02 00:42:56 localhost kernel: Speculative Return Stack Overflow: '
+            'WARNING: See https://kernel.org/doc/html/latest/admin-guide/hw-vuln/'
+            'srso.html for mitigation options.')
+
     def _report(self, virt: str, detect_rc: int = 0) -> str:
         conf = os.path.normpath(os.path.join(
             os.path.dirname(self._log_checker()), '..', '..', '..', 'etc',
@@ -180,9 +184,13 @@ class TestLogCheckerVirtualizer(LogCheckerHardeningBase):
         body = (
             f'source_config() {{ source {shlex.quote(conf)}; }}\n'
             'leaprun() { case "$1" in\n'
-            f'  systemd-detect-virt) echo {virt}; return {detect_rc} ;;\n'
-            f'  read-journalctl-logs-this-boot) echo {shlex.quote(line)} ;;\n'
+            f'  systemd-detect-virt) {virt and "echo " + virt or "echo DETECT_ERROR >&2"}; '
+            f'return {detect_rc} ;;\n'
+            f'  read-journalctl-logs-this-boot) echo {shlex.quote(line)}; '
+            f'echo {shlex.quote(self.SRSO)} ;;\n'
             'esac; }\n'
+            ## As when log-checker is executed.
+            'exec 2>&1\n'
             'set -o errexit -o nounset\n'
             'main check_service_logs this_boot\n')
         proc = self._run(body, ['/var/cache'])
@@ -194,6 +202,16 @@ class TestLogCheckerVirtualizer(LogCheckerHardeningBase):
         self.assertIn('rcu_sched_clock_irq', self._report('kvm'))
         ## systemd-detect-virt fails on bare metal.
         self.assertIn('rcu_sched_clock_irq', self._report('none', detect_rc=1))
+
+    def test_cpu_warning_shown_on_bare_metal_only(self) -> None:
+        self.assertIn('Speculative Return', self._report('none', detect_rc=1))
+        self.assertNotIn('Speculative Return', self._report('kvm'))
+
+    def test_failed_detection_hides_nothing(self) -> None:
+        report = self._report('', detect_rc=255)
+        self.assertIn('rcu_sched_clock_irq', report)
+        self.assertIn('Speculative Return', report)
+        self.assertNotIn('DETECT_ERROR', report)
 
 
 if __name__ == '__main__':
