@@ -56,11 +56,11 @@
 ## sweep-aborting exit code into a clear per-tree verdict with the offending paths named.
 ##
 ## REVIEW RANGES. A tidy absorbs commits nobody here has reviewed (upstream, contributor
-## branches). Every apply run records the fork 'ai' + 'master' tips of each repo in
+## branches). Every apply run records the local 'ai' tip of each repo in
 ## '<git dir>/dm-tidy/review-<UTC time>-<pid>.tsv', so the 'rereview' skill can review
-## exactly what the run brought in. Columns: path, branch, old sha, new sha ('none' = no
-## such ref before). Written BEFORE the first mutation: a killed run leaves the old shas
-## (no fourth column). A run that moved nothing leaves no file.
+## exactly what the run brought in. Columns: path, old sha, new sha ('none' = no 'ai').
+## Written BEFORE the first mutation: a killed run leaves every path with its old sha only.
+## A run that moved nothing leaves no file.
 ##
 ## Usage:
 ##   dm-tidy [--dir <checkout>] [--dry-run]
@@ -938,52 +938,50 @@ phase_mergecheck() {
    mergecheck_scrub_refs
 }
 
-## Review ranges (see the header). Read from the fork's remote-tracking refs: the remaster
-## publishes by URL and advances exactly these, while the local 'master' never moves.
+## Review ranges (see the header). Read from the LOCAL 'ai': it moves only when work is
+## absorbed here, while any fetch (a --dry-run too) advances a remote-tracking ref and would
+## hide the commits from the next run. 'ai' contains 'master', so it covers both.
 review_file=""
 declare -A review_old_tips=()
 
-## Print "<path>\t<branch>\t<sha|none>" for the parent ('.') and every initialized submodule.
-## The '.git' test keeps 'git -C' from ascending to the parent in an uninitialized one.
-review_tips() {
-   local path branch sha
-   for path in "." "${submodule_path_list[@]}"; do
-      [ -e "${top}/${path}/.git" ] || continue
-      for branch in "${AI_BRANCH}" master; do
-         sha="$( git -C "${top}/${path}" rev-parse --verify --quiet "refs/remotes/${FORK_REMOTE}/${branch}" || true )"
-         printf '%s\n' "${path}"$'\t'"${branch}"$'\t'"${sha:-none}"
-      done
-   done
+## Print the local 'ai' sha of submodule path $1 ('.' = parent), or 'none'. The '.git' test
+## keeps 'git -C' from ascending to the parent in an uninitialized submodule.
+review_tip() {
+   local sha=""
+   if [ -e "${top}/$1/.git" ]; then
+      sha="$( git -C "${top}/$1" rev-parse --verify --quiet "refs/heads/${AI_BRANCH}" || true )"
+   fi
+   printf '%s\n' "${sha:-none}"
 }
 
 ## Failing to write the old tips stops the run here, before anything is mutated.
 review_ranges_begin() {
-   local git_dir path branch sha
+   local git_dir path
    [ "${dry_run}" = "false" ] || return 0
    ## A malformed .gitmodules is reported by phase_remotes, which aborts the mutations.
    read_submodule_paths || true
    git_dir="$( git -C "${top}" rev-parse --path-format=absolute --git-common-dir )"
    mkdir --parents -- "${git_dir}/dm-tidy"
    review_file="${git_dir}/dm-tidy/review-$( date --utc '+%Y%m%dT%H%M%SZ' )-$$.tsv"
-   review_tips > "${review_file}"
-   while IFS=$'\t' read -r path branch sha; do
-      review_old_tips["${path}"$'\t'"${branch}"]="${sha}"
-   done < "${review_file}"
+   for path in "." "${submodule_path_list[@]}"; do
+      review_old_tips["${path}"]="$( review_tip "${path}" )"
+      printf '%s\n' "${path}"$'\t'"${review_old_tips["${path}"]}"
+   done > "${review_file}"
 }
 
 ## Reduce the record to the tips that moved, each with its new sha.
 review_ranges_finish() {
-   local path branch sha old new_tips moved=()
+   local path old new moved=()
    [ -n "${review_file}" ] || return 0
-   new_tips="$( review_tips )"
-   while IFS=$'\t' read -r path branch sha; do
-      old="${review_old_tips["${path}"$'\t'"${branch}"]:-none}"
-      [ "${old}" != "${sha}" ] || continue
-      moved+=( "${path}"$'\t'"${branch}"$'\t'"${old}"$'\t'"${sha}" )
-   done <<< "${new_tips}"
+   for path in "." "${submodule_path_list[@]}"; do
+      old="${review_old_tips["${path}"]:-none}"
+      new="$( review_tip "${path}" )"
+      [ "${old}" != "${new}" ] || continue
+      moved+=( "${path}"$'\t'"${old}"$'\t'"${new}" )
+   done
    if [ "${#moved[@]}" -eq 0 ]; then
       safe-rm --force -- "${review_file}"
-      record "7 review-ranges" "none (no fork tip moved)"
+      record "7 review-ranges" "none (no local '${AI_BRANCH}' moved)"
       return 0
    fi
    if ! printf '%s\n' "${moved[@]}" > "${review_file}.new" \
@@ -992,7 +990,7 @@ review_ranges_finish() {
       any_error="true"
       return 0
    fi
-   record "7 review-ranges" "${#moved[@]} moved tip(s) to review with the 'rereview' skill: ${review_file}"
+   record "7 review-ranges" "${#moved[@]} moved '${AI_BRANCH}' to review with the 'rereview' skill: ${review_file}"
 }
 
 ## Record a phase's wall-clock into phase_timings. The phase CALLS below stay LITERAL

@@ -255,16 +255,18 @@ fi
 ## Restore the pristine fixture for the later cases.
 safe-rm --recursive --force -- "${super}/packages"
 
-## --- Review ranges (CANARY): an apply run records the old + new fork tips --------------
+## --- Review ranges (CANARY): an apply run records the old + new 'ai' tips --------------
 ## The 'rereview' skill reviews what a tidy absorbed, so the old tip must survive the run.
-## The remaster stub moves the submodule's fork 'ai' tracking ref, as a real publish does.
+## The remaster stub moves the submodule's local 'ai', as a real remaster does.
 ## A dm-tidy without the recording writes no file -> these FAIL.
 review_dir="${super}/.git/dm-tidy"
 review_files() { find "${review_dir}" -type f -name 'review-*' 2>/dev/null || true; }
-review_ref="refs/remotes/org-ai-assisted/ai"
+review_ref="refs/heads/ai"
+review_tracking="refs/remotes/org-ai-assisted/ai"
 review_old="$(gitq -C "${super}/sub" rev-parse HEAD)"
 review_new="$(gitq -C "${super}/sub" commit-tree "HEAD^{tree}" -p HEAD -m "absorbed")"
-gitq -C "${super}/sub" update-ref "${review_ref}" "${review_old}"
+## Already fetched before the run: recording the tracking ref instead would miss the move.
+gitq -C "${super}/sub" update-ref "${review_tracking}" "${review_new}"
 safe-rm --recursive --force -- "${review_dir}"
 {
    printf '%s\n' '#!/bin/bash'
@@ -274,15 +276,15 @@ safe-rm --recursive --force -- "${review_dir}"
    printf '%s\n' 'exit "${REMASTER_RC:-0}"'
 } > "${stubs}/REMASTER_MOVES"
 chmod +x -- "${stubs}/REMASTER_MOVES"
-review_expect="sub"$'\t'"ai"$'\t'"${review_old}"$'\t'"${review_new}"
+review_expect="sub"$'\t'"${review_old}"$'\t'"${review_new}"
 
 run_tidy DM_TIDY_REMASTER_ALL="${stubs}/REMASTER_MOVES" --dir "${super}"
 if [ "${tidy_rc}" -eq 0 ] && [ "$(cat -- "${review_dir}"/review-*.tsv)" = "${review_expect}" ]; then
-   pass "an apply run records exactly the moved fork tip, old and new sha"
+   pass "an apply run records exactly the moved 'ai', old and new sha, even when fetched earlier"
 else
    fail "review ranges wrong; rc=${tidy_rc} files:<<<$(review_files)>>> expected:<<<${review_expect}>>>"
 fi
-if grep --quiet --fixed-strings -- "sub"$'\t'"ai"$'\t'"${review_old}" "${workspace}/review_before"; then
+if grep --quiet --fixed-strings -- "sub"$'\t'"${review_old}" "${workspace}/review_before"; then
    pass "the old tip is on disk before the remaster mutates anything"
 else
    fail "old tip not recorded before the remaster; got:<<<$(cat -- "${workspace}/review_before")>>>"
@@ -318,7 +320,8 @@ else
    fail "--dry-run left a review-ranges file; rc=${tidy_rc} files:<<<$(review_files)>>>"
 fi
 ## Restore the pristine fixture for the later cases.
-gitq -C "${super}/sub" update-ref -d "${review_ref}"
+gitq -C "${super}/sub" update-ref "${review_ref}" "${review_old}"
+gitq -C "${super}/sub" update-ref -d "${review_tracking}"
 
 ## --- Case 1c-1f: tree-content (dm-check-unicode) classification -------------------
 ## dm-check-unicode exits 1 WITH output on a real defect -> per-repo BLOCKED (exit 3)
