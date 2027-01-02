@@ -227,7 +227,8 @@ class Kernel:
 def load_kernels():
     """The current Debian kernels of all architectures."""
     ## Hundreds of MB: /tmp can be a small RAM disk.
-    with tempfile.TemporaryDirectory(dir="/var/tmp") as workdir:
+    ## nosec: TemporaryDirectory creates a private folder with a random name.
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as workdir:  # nosec
         with concurrent.futures.ThreadPoolExecutor() as pool:
             kernels = list(pool.map(lambda arch: Kernel(arch, workdir), ARCHES))
         yield kernels
@@ -235,14 +236,17 @@ def load_kernels():
 
 def upstream_names():
     """Version, object names and aliases of the latest released Linux."""
-    with urllib.request.urlopen(RELEASES_URL, timeout=60) as response:
+    ## nosec: both URLs are https.
+    with urllib.request.urlopen(RELEASES_URL, timeout=60) as response:  # nosec
         releases = json.load(response)
     version = releases["latest_stable"]["version"]
     source = next(
         item["source"] for item in releases["releases"]
         if item["version"] == version)
+    if not source.startswith("https://"):
+        raise ValueError("not a https URL: " + source)
     names = set()
-    with urllib.request.urlopen(source, timeout=60) as response:
+    with urllib.request.urlopen(source, timeout=60) as response:  # nosec
         with tarfile.open(fileobj=response, mode="r|xz") as tar:
             for member in tar:
                 base = os.path.basename(member.name)
@@ -287,16 +291,16 @@ def main():
         names = disabled_names(config)
     header = ["name"]
     columns = []
-    with concurrent.futures.ThreadPoolExecutor() as pool, \
-            load_kernels() as kernels:
+    with concurrent.futures.ThreadPoolExecutor() as pool:
         upstream = pool.submit(upstream_names) if args.upstream else None
-        for kernel in kernels:
-            header.append("%s:%s" % (kernel.arch, kernel.version))
-            states = [kernel.state(name) for name in names]
-            columns.append([
-                "ignored" if state == "module"
-                and kernel.install_ignored(name, config) else state
-                for name, state in zip(names, states)])
+        with load_kernels() as kernels:
+            for kernel in kernels:
+                header.append("%s:%s" % (kernel.arch, kernel.version))
+                states = [kernel.state(name) for name in names]
+                columns.append([
+                    "ignored" if state == "module"
+                    and kernel.install_ignored(name, config) else state
+                    for name, state in zip(names, states)])
         if upstream is not None:
             version, known = upstream.result()
             header.append("linux:" + version)
