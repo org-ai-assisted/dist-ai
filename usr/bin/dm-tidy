@@ -495,7 +495,7 @@ compute_ram_capped_jobs() {
 ## path ('..', '.', a symlink), and an uninitialized submodule, whose 'git -C' would ASCEND to
 ## the parent. realpath resolves symlinks too.
 submodule_contained() {
-   local sub="${top}/$1" sub_real top_real
+   local sub="${top}/$1" sub_real top_real prefix
    [ -n "$1" ] || return 1
    ## Fallback to a literal 'top' (never empty) so the descendant test cannot fail OPEN.
    top_real="$( realpath --canonicalize-missing -- "${top}" 2>/dev/null || printf '%s' "${top}" )"
@@ -508,7 +508,9 @@ submodule_contained() {
          ;;
    esac
    { [ -d "${sub}/.git" ] || [ -f "${sub}/.git" ]; } || return 1
-   git -C "${sub}" rev-parse --git-dir >/dev/null 2>&1
+   ## An invalid '.git' makes git ascend; the prefix is empty only at the top of a worktree.
+   prefix="$( git -C "${sub}" rev-parse --show-prefix 2>/dev/null )" || return 1
+   [ -z "${prefix}" ]
 }
 
 ## Phase 1.5: hoist the pipeline's network to the FRONT. The remaster, mirror and
@@ -991,36 +993,35 @@ review_ranges_begin() {
 
 ## Compare BOTH 'ai' tips: a blocked repo is published ahead of its local 'ai', a failed push
 ## leaves the local one ahead. A diverged repo gets one row per tip. 'ai' contains 'master'.
-## A submodule without any 'ai' (upstream-only) is moved by its gitlink, so its HEAD counts.
+## A submodule without a local 'ai' is moved by its gitlink, so its HEAD counts instead.
+## Callers disable errexit, hence the explicit returns.
 review_ranges_list() {
-   local path old tip sha tips
+   local path old sha tips independent
    read_review_paths || return 1
    for path in "${review_path_list[@]}"; do
       old="$( review_sha "${path}" "${REVIEWED_REF}" )"
       tips=()
-      for tip in "refs/remotes/${FORK_REMOTE}/${AI_BRANCH}" "refs/heads/${AI_BRANCH}"; do
-         sha="$( review_sha "${path}" "${tip}" )"
-         [ -z "${sha}" ] || tips+=( "${sha}" )
-      done
-      if [ "${#tips[@]}" -eq 0 ]; then
-         sha="$( review_sha "${path}" HEAD )"
-         [ -n "${sha}" ] || continue
-         tips=( "${sha}" )
-      fi
+      sha="$( review_sha "${path}" "refs/remotes/${FORK_REMOTE}/${AI_BRANCH}" )"
+      [ -z "${sha}" ] || tips+=( "${sha}" )
+      sha="$( review_sha "${path}" "refs/heads/${AI_BRANCH}" )"
+      [ -n "${sha}" ] || sha="$( review_sha "${path}" HEAD )"
+      [ -z "${sha}" ] || tips+=( "${sha}" )
+      [ "${#tips[@]}" -gt 0 ] || continue
       ## '--independent' drops a tip that another one contains.
+      independent="$( git -C "${top}/${path}" merge-base --independent "${tips[@]}" )" || return 1
       while read -r sha; do
          if [ -n "${old}" ] && git -C "${top}/${path}" merge-base --is-ancestor "${sha}" "${old}"; then
             continue
          fi
          printf '%s\n' "${path}"$'\t'"${old:-none}"$'\t'"${sha}"
-      done <<< "$( git -C "${top}/${path}" merge-base --independent "${tips[@]}" )"
+      done <<< "${independent}"
    done
 }
 
 review_ranges_report() {
    local ranges
    if ! ranges="$( review_ranges_list )"; then
-      record "7 review-ranges" "ERROR (cannot parse '${top}/.gitmodules')"
+      record "7 review-ranges" "ERROR (unreadable '.gitmodules' or commit, see above)"
       any_error="true"
       return 0
    fi
@@ -1032,7 +1033,7 @@ review_ranges_report() {
 }
 
 if [ "${review_ranges_only}" = "true" ]; then
-   review_ranges_list || die 1 "cannot parse '${top}/.gitmodules'."
+   review_ranges_list || die 1 "the list is incomplete: unreadable '.gitmodules' or commit, see above."
    exit 0
 fi
 

@@ -334,11 +334,33 @@ else
    fail "new submodule counted as reviewed; rc=${tidy_rc} got:<<<$(review_list)>>>"
 fi
 
-## An upstream-only submodule has no 'ai': its checked-out pin counts.
-gitq -C "${super}/sub" checkout --quiet --detach "${review_new}"
-gitq -C "${super}/sub" update-ref -d "${review_tracking}"
-gitq -C "${super}/sub" branch --quiet -D ai
+## Diverged tips whose common parent is unreadable: an error, never a row without a sha.
 gitq -C "${super}/sub" update-ref "${reviewed_ref}" "${review_old}"
+review_side="$(gitq -C "${super}/sub" commit-tree "HEAD^{tree}" -p "${review_new}" -m "side")"
+review_other="$(gitq -C "${super}/sub" commit-tree "HEAD^{tree}" -p "${review_new}" -m "other")"
+gitq -C "${super}/sub" update-ref "${review_tracking}" "${review_side}"
+gitq -C "${super}/sub" update-ref "${review_local}" "${review_other}"
+review_object="$(gitq -C "${super}/sub" rev-parse --absolute-git-dir)/objects/${review_new:0:2}/${review_new:2}"
+mv -- "${review_object}" "${workspace}/object.saved"
+review_got="$(review_list)"
+mv -- "${workspace}/object.saved" "${review_object}"
+if [[ "${review_got}" == *"exit 1" ]] && ! grep --quiet -- '^sub' <<< "${review_got}"; then
+   pass "an unreadable commit makes --review-ranges fail"
+else
+   fail "unreadable commit not reported; got:<<<${review_got}>>>"
+fi
+gitq -C "${super}/sub" update-ref "${review_local}" "${review_new}"
+gitq -C "${super}/sub" update-ref "${review_tracking}" "${review_old}"
+
+## Without a local 'ai' the checked-out commit counts, also next to an older published 'ai'.
+gitq -C "${super}/sub" checkout --quiet --detach "${review_new}"
+gitq -C "${super}/sub" branch --quiet -D ai
+if [ "$(review_list)" = "${review_expect}" ]; then
+   pass "a detached HEAD ahead of the published 'ai' is listed"
+else
+   fail "detached HEAD not listed; got:<<<$(review_list)>>>"
+fi
+gitq -C "${super}/sub" update-ref -d "${review_tracking}"
 if [ "$(review_list)" = "${review_expect}" ]; then
    pass "a moved pin of a submodule without an 'ai' is listed"
 else
@@ -353,6 +375,17 @@ review_outside="${HOME}/review-outside"
 gitq init --quiet -- "${review_outside}"
 gitq -C "${review_outside}" commit --quiet --allow-empty -m "outside"
 cp -- "${super}/.gitmodules" "${workspace}/gitmodules.saved"
+## An invalid '.git' must not stand for the parent, which git would ascend to.
+gitq config --file "${super}/.gitmodules" submodule.broken.path broken
+mkdir --parents -- "${super}/broken/.git"
+review_got="$(review_list)"
+if grep --quiet -- '^\.' <<< "${review_got}" && ! grep --quiet -- '^broken' <<< "${review_got}"; then
+   pass "a submodule with an invalid '.git' is not listed as the parent"
+else
+   fail "invalid '.git' listed as the parent; got:<<<${review_got}>>>"
+fi
+safe-rm --recursive --force -- "${super}/broken"
+cp -- "${workspace}/gitmodules.saved" "${super}/.gitmodules"
 gitq config --file "${super}/.gitmodules" submodule.outside.path ../review-outside
 run_tidy --dir "${super}"
 if [ -n "$(gitq -C "${super}" for-each-ref "${reviewed_ref}")" ] \
