@@ -792,6 +792,30 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
         self.assertTrue(self._reported(line.format('other', 'share not found')))
         self.assertTrue(self._reported(line.format('shared', 'VERR_ACCESS_DENIED')))
 
+    def test_earlier_failed_run_is_ignored(self) -> None:
+        ## Otherwise one failed check makes all later runs in the same boot fail.
+        prefix = 'Jan 02 06:07:25 host systemd[2869]: '
+        unit = 'systemcheck-run-3857.service: '
+        for message in ("Failed with result 'exit-code'.",
+                        'Main process exited, code=exited, status=1/FAILURE',
+                        'Main process exited, code=exited, status=75/TEMPFAIL'):
+            self.assertFalse(self._reported(prefix + unit + message), message)
+            self.assertTrue(self._reported(prefix + 'other.service: ' + message),
+                            message)
+        for message in ("Failed with result 'core-dump'.",
+                        'Main process exited, code=dumped, status=11/SEGV',
+                        "Failed with result 'oom-kill'."):
+            self.assertTrue(self._reported(prefix + unit + message), message)
+
+    def test_log_folder_busy_at_shutdown_is_ignored(self) -> None:
+        prefix = 'Jan 02 06:21:41 host systemd[1]: Failed unmounting '
+        for mount in ('var-log.mount.', 'var.mount.',
+                      'var-log.mount - /var/log.', 'var.mount - /var.'):
+            self.assertFalse(self._reported(prefix + mount), mount)
+        for mount in ('home.mount.', 'var-cache.mount.',
+                      'var-log-journal.mount - /var/log/journal.'):
+            self.assertTrue(self._reported(prefix + mount), mount)
+
     def test_vboxguest_rcu_warning_is_ignored(self) -> None:
         ## https://github.com/VirtualBox/virtualbox/issues/940
         prefix = 'Jan 02 00:42:56 localhost kernel: '
@@ -804,14 +828,24 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
                 'WARNING: kernel/rcu/tree_plugin.h:823 at '
                 'rcu_sched_clock_irq+0x8a3/0xc70, CPU#3: (udev-worker)/396',
                 'WARNING: kernel/rcu/tree_exp.h:798 at '
-                'rcu_exp_handler+0x4c/0x130, CPU#3: (udev-worker)/396'):
+                'rcu_exp_handler+0x4c/0x130, CPU#3: (udev-worker)/396',
+                ## Call trace
+                ' ? do_user_addr_fault+0x367/0x650',
+                ' ? handle_mm_fault+0x1c0/0x2c0',
+                ' exc_page_fault+0x7e/0x180',
+                ' asm_exc_page_fault+0x26/0x30',
+                'RIP: 0010:do_user_addr_fault+0xce/0x650'):
             self.assertFalse(self._reported(prefix + line, virt='oracle'), line)
             ## Without VirtualBox, it has another cause.
             for virt in ('none', 'kvm', 'xen'):
                 self.assertTrue(self._reported(prefix + line, virt=virt), line)
         ## Any other kernel warning or fault is still reported.
         for line in (
-                ' ? do_user_addr_fault+0x367/0x650',
+                'WARNING: CPU: 1 PID: 433 at arch/x86/mm/fault.c:1200 '
+                'do_user_addr_fault+0x367/0x650',
+                'Oops: general protection fault, probably for non-canonical '
+                'address 0xdead000000000122: 0000 [#1] PREEMPT SMP NOPTI',
+                'RIP: 0010:vmf_insert_fault+0x10/0x20',
                 'WARNING: CPU: 1 PID: 433 at kernel/rcu/tree.c:2777 '
                 'rcu_core+0x10/0x20',
                 'WARNING: CPU: 1 PID: 433 at mm/slub.c:100 kfree+0x10/0x20',
